@@ -84,10 +84,18 @@ bool splitCommand(const std::wstring& command, std::wstring& path, std::wstring&
         return !path.empty();
     }
     const auto lowerText = lower(text);
-    const auto exe = lowerText.find(L".exe");
-    if (exe == std::wstring::npos) return false;
-    path = text.substr(0, exe + 4); rest = text.substr(exe + 4);
-    return true;
+    // An unquoted ImagePath may contain ".exe" inside a directory name; take the
+    // last ".exe" whose remainder is empty or starts with whitespace.
+    size_t at = lowerText.rfind(L".exe");
+    while (at != std::wstring::npos) {
+        if (at + 4 == lowerText.size() || iswspace(lowerText[at + 4])) {
+            path = text.substr(0, at + 4); rest = text.substr(at + 4);
+            return true;
+        }
+        if (at == 0) break;
+        at = lowerText.rfind(L".exe", at - 1);
+    }
+    return false;
 }
 } // namespace
 std::wstring commandExecutable(const std::wstring& command) {

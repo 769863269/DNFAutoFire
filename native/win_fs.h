@@ -32,16 +32,20 @@ std::wstring fullPath(const std::wstring& path);
 bool samePath(const std::wstring& a, const std::wstring& b); // Case-insensitive full-path comparison.
 
 // Machine-wide lock serialising config.json writers (client, service, migration).
-// Falls back to a session-local lock when the global namespace is not available.
+// A global-namespace failure is fatal for callers that mutate: a session-local
+// fallback would give the service (session 0) and the client different mutexes.
 class ConfigLock {
 public:
     ConfigLock();
     ~ConfigLock();
     ConfigLock(const ConfigLock&) = delete;
     ConfigLock& operator=(const ConfigLock&) = delete;
+    // False when the global mutex is unavailable, the wait timed out or was
+    // abandoned in a state that cannot be trusted; mutating callers must abort.
+    bool owned() const { return owned_; }
 private:
     HANDLE mutex_ = nullptr;
-    bool owned_ = false;
+    bool owned_ = false, usable_ = false;
 };
 
 // SDDL granting SYSTEM and Administrators full access and authenticated users

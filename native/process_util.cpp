@@ -108,8 +108,16 @@ Launch launchInSession(const std::wstring& application, DWORD session, bool elev
     }
     void* environment = nullptr;
     DWORD flags = 0;
-    if (CreateEnvironmentBlock(&environment, primary.h, FALSE)) flags |= CREATE_UNICODE_ENVIRONMENT;
-    else environment = nullptr;
+    if (CreateEnvironmentBlock(&environment, primary.h, FALSE)) {
+        flags |= CREATE_UNICODE_ENVIRONMENT;
+    } else {
+        // Without an environment block the child inherits the service's (session 0)
+        // environment: USERPROFILE/APPDATA/TEMP would point at service profiles.
+        // Fail the launch instead of starting a GUI program with wrong user paths.
+        result.error = GetLastError();
+        result.step = L"CreateEnvironmentBlock";
+        return result;
+    }
     STARTUPINFOW startup{}; startup.cb = sizeof(startup);
     wchar_t desktop[] = L"winsta0\\default";
     startup.lpDesktop = desktop;

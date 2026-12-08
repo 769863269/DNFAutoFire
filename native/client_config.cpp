@@ -509,6 +509,9 @@ struct Store::Cache {
     }
     template <typename Fn> void mutate(const std::wstring& path, Fn&& change) {
         fs::ConfigLock lock;
+        // Without the cross-process lock a concurrent writer could be overwritten
+        // (lost fields); the read path is safe without it, mutations are not.
+        if (!lock.owned()) throw std::runtime_error("config.json lock is unavailable; not writing to avoid losing concurrent changes.");
         Value next = current(path);
         if (!next.find(L"version")) next.members().insert(next.members().begin(), {L"version", Value(kConfigSchemaVersion)});
         change(next);
@@ -680,16 +683,18 @@ void Store::importConfig(const std::wstring& file) {
     Value next;
     {
         fs::ConfigLock lock;
+        if (!lock.owned()) throw std::runtime_error("config.json lock is unavailable; not importing to avoid losing concurrent changes.");
         next = json::parse(fs::read(file, kMaxConfigBytes)); // Throws before anything is written.
         if (!next.isObject()) throw std::runtime_error("Imported file must contain a JSON object.");
         // One atomic replace under the machine-wide lock: unknown members survive
         // because the document is copied as a whole, not re-typed field by field.
         fs::writeAtomic(path_, json::serialize(next));
+        // Adopt the imported document inside the lock so subsequent loads do not
+        // re-read a stamp another writer may have bumped right after the replace.
+        cache_->document = next;
+        cache_->stamp = fs::stamp(path_);
+        cache_->loaded = true;
     }
-    // Adopt the imported document so subsequent loads do not re-read a stale stamp.
-    cache_->document = std::move(next);
-    cache_->stamp = fs::stamp(path_);
-    cache_->loaded = true;
 }
 static_assert(sizeof(Rule) == 132 * sizeof(unsigned), "Engine rule ABI mismatch");
 } // namespace dafclient

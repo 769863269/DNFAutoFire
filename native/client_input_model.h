@@ -179,7 +179,9 @@ public:
             result = (std::min)(result, dirs_[i].due);
         }
         if (comboActive_) result = (std::min)(result, comboDue_);
-        return failed_ || !foreground_ ? never : result;
+        // interrupted_ means tick() no longer advances (send failed on focus loss);
+        // reporting a finite deadline only makes the host poll needlessly.
+        return failed_ || interrupted_ || !foreground_ ? never : result;
     }
     void cancel(InputTick) {
         ++epoch_;

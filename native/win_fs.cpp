@@ -127,10 +127,12 @@ void freeSharedSecurity(SECURITY_ATTRIBUTES& attributes) {
 ConfigLock::ConfigLock() {
     SECURITY_ATTRIBUTES security{};
     const bool secured = sharedSecurity(security);
+    // No Local\ fallback: it is per-session, so the service and the client would
+    // each get their own mutex and the cross-process merge guarantee disappears.
+    usable_ = secured;
     mutex_ = CreateMutexExW(secured ? &security : nullptr, (std::wstring(L"Global\\") + kConfigLock).c_str(), 0, SYNCHRONIZE);
     freeSharedSecurity(security);
-    if (!mutex_) mutex_ = CreateMutexExW(nullptr, (std::wstring(L"Local\\") + kConfigLock).c_str(), 0, SYNCHRONIZE);
-    if (!mutex_) return; // Best effort: writes stay atomic even without cross-process ordering.
+    if (!mutex_) return;
     const DWORD wait = WaitForSingleObject(mutex_, 10000);
     owned_ = wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED;
 }

@@ -130,29 +130,49 @@ Outcome disable(const Item& item) {
     const auto backup = target + kBackupSuffix;
     if (item.kind == Kind::File) {
         if (isDirectory(target)) return Outcome::Unchanged;
+        bool moved = false, placeholder = false; // Original file in backup; placeholder directory we created at target.
         if (!exists(target)) {
             if (!item.createAlways) return Outcome::NotInstalled;
         } else {
             if (exists(backup)) return Outcome::Conflict;
             if (!move(target, backup)) return Outcome::Failed;
+            moved = true;
         }
-        if (!makeDirectories(fs::directoryOf(target)) || !CreateDirectoryW(target.c_str(), nullptr)) return Outcome::Failed;
-        return writeMarker(fs::join(target, kMarkerName)) ? Outcome::Changed : Outcome::Failed;
+        // A failed marker/directory step must undo the backup and placeholder, or
+        // an unmarked directory is left that status() misreads as Disabled and
+        // restore() refuses to touch (Conflict) — the pair would no longer round-trip.
+        const auto rollback = [&] {
+            if (placeholder) removeTree(target);
+            if (moved) move(backup, target);
+        };
+        if (!makeDirectories(fs::directoryOf(target))) { rollback(); return Outcome::Failed; }
+        if (!CreateDirectoryW(target.c_str(), nullptr)) { rollback(); return Outcome::Failed; }
+        placeholder = true;
+        if (!writeMarker(fs::join(target, kMarkerName))) { rollback(); return Outcome::Failed; }
+        return Outcome::Changed;
     }
     const auto marker = target + kMarkerName;
     if (exists(marker)) return Outcome::Unchanged;
     if (exists(target) && !isDirectory(target)) return Outcome::Unchanged;
+    bool moved = false, placeholder = false; // Original directory in backup; placeholder file we created at target.
     if (!isDirectory(target)) {
         if (!item.createAlways) return Outcome::NotInstalled;
     } else {
         if (isDirectory(backup)) return Outcome::Conflict;
         if (!move(target, backup)) return Outcome::Failed;
+        moved = true;
     }
-    if (!makeDirectories(fs::directoryOf(target))) return Outcome::Failed;
-    HANDLE placeholder = CreateFileW(target.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (placeholder == INVALID_HANDLE_VALUE) return Outcome::Failed;
-    CloseHandle(placeholder);
-    return writeMarker(marker) ? Outcome::Changed : Outcome::Failed;
+    const auto rollback = [&] {
+        if (placeholder) fs::remove(target);
+        if (moved) move(backup, target);
+    };
+    if (!makeDirectories(fs::directoryOf(target))) { rollback(); return Outcome::Failed; }
+    HANDLE placeholderFile = CreateFileW(target.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (placeholderFile == INVALID_HANDLE_VALUE) { rollback(); return Outcome::Failed; }
+    CloseHandle(placeholderFile);
+    placeholder = true;
+    if (!writeMarker(marker)) { rollback(); return Outcome::Failed; }
+    return Outcome::Changed;
 }
 
 Outcome restore(const Item& item) {
@@ -250,7 +270,10 @@ std::wstring regString(HKEY key, const wchar_t* name) {
     std::wstring value = buffer;
     if (type == REG_EXPAND_SZ) {
         wchar_t expanded[1024];
-        if (ExpandEnvironmentStringsW(value.c_str(), expanded, 1024)) value = expanded;
+        // The API returns the required character count (which may exceed the
+        // buffer and leaves it unterminated), so only accept a fitting result.
+        const DWORD needed = ExpandEnvironmentStringsW(value.c_str(), expanded, 1024);
+        if (needed > 0 && needed <= 1024) value = expanded;
     }
     return value;
 }

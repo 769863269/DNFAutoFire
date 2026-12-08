@@ -433,10 +433,16 @@ Outcome replace(const std::wstring& sourceRaw, const std::wstring& targetRaw, co
     const auto suffix = std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
     const auto staged = target + L".update-" + suffix + L".tmp";
     const auto old = target + L".old-" + suffix;
-    if (!CopyFileW(source.c_str(), staged.c_str(), FALSE) || !sameContent(source, staged)) {
-        const DWORD error = GetLastError();
+    const bool copied = CopyFileW(source.c_str(), staged.c_str(), FALSE);
+    if (!copied || !sameContent(source, staged)) {
         DeleteFileW(staged.c_str()); restoreService();
-        return failure(out, L"无法在程序目录写入新版本：" + errorText(error ? error : ERROR_WRITE_FAULT) + L"，未作任何更改");
+        // Report the failing step itself: a stale code from sameContent's reads
+        // would misattribute a content mismatch to an unrelated write error.
+        if (!copied) {
+            const DWORD error = GetLastError();
+            return failure(out, L"无法在程序目录写入新版本：" + errorText(error ? error : ERROR_WRITE_FAULT) + L"，未作任何更改");
+        }
+        return failure(out, L"无法在程序目录写入新版本（替换后内容校验不一致），未作任何更改");
     }
     DWORD error = 0;
     if (!moveWithRetry(target, old, 0, error)) {
@@ -444,8 +450,19 @@ Outcome replace(const std::wstring& sourceRaw, const std::wstring& targetRaw, co
         return failure(out, L"已安装的程序仍被占用：" + errorText(error) + L"，未作任何更改");
     }
     if (!moveWithRetry(staged, target, MOVEFILE_WRITE_THROUGH, error)) {
-        DWORD ignored = 0;
-        moveWithRetry(old, target, 0, ignored);
+        // Restore with the same retry discipline: the renamed-away original can be
+        // briefly held by Explorer/AV just like any freshly renamed file. Losing it
+        // here would leave the installation without any EXE.
+        DWORD restoreError = 0;
+        if (!moveWithRetry(old, target, 0, restoreError)) {
+            // The original could not be moved back. Mark it read-only so the
+            // next start's cleanupLeftovers does not delete the only copy;
+            // the message above tells the user how to finish the restore.
+            SetFileAttributesW(old.c_str(), FILE_ATTRIBUTE_READONLY);
+            restoreService();
+            return failure(out, L"无法写入新版本：" + errorText(error) + L"，且恢复原程序失败（错误码 "
+                + std::to_wstring(restoreError) + L"）。请手动把 " + old + L" 改名为 " + target + L" 后重试");
+        }
         DeleteFileW(staged.c_str()); restoreService();
         return failure(out, L"无法写入新版本：" + errorText(error) + L"，已恢复原程序");
     }
@@ -490,6 +507,9 @@ unsigned cleanupLeftovers(const std::wstring& executable) {
         if (find == INVALID_HANDLE_VALUE) continue;
         do {
             if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            // A read-only .old-* file marks a failed in-place restore; deleting it
+            // would destroy the last copy of the program. Leave it for the user.
+            if (data.dwFileAttributes & FILE_ATTRIBUTE_READONLY) continue;
             if (DeleteFileW(fs::join(directory, data.cFileName).c_str())) ++removed;
         } while (FindNextFileW(find, &data));
         FindClose(find);

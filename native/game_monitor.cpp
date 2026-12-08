@@ -58,8 +58,11 @@ void GameMonitor::step(const ServiceOptions& options, Snapshot& snapshot, unsign
     if (gone) { snapshot.invalidate(); exited(options); nextPoll_ = 0; return; }
     if (!game_.actionsDone && now >= game_.actionsDue) {
         game_.actionsDone = true;
-        killProcesses(game_.options.kill);
-        limitProcesses(game_.options.limit);
+        // Use the live options, not the detection-time snapshot: config.json may
+        // have changed during the action delay, and other settings take effect
+        // within a second — Kill/Limit should behave the same way.
+        killProcesses(options.kill);
+        limitProcesses(options.limit);
         snapshot.invalidate();
     }
     if (now >= game_.nextPriority) {
@@ -70,7 +73,7 @@ void GameMonitor::step(const ServiceOptions& options, Snapshot& snapshot, unsign
 
 void GameMonitor::detected(const ProcessEntry& entry, const ServiceOptions& options, unsigned long long now) {
     game_ = Game{};
-    game_.pid = entry.pid; game_.session = entry.session; game_.key = processKey(entry.name); game_.options = options;
+    game_.pid = entry.pid; game_.session = entry.session; game_.key = processKey(entry.name);
     game_.handle = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION, FALSE, entry.pid);
     game_.canSetPriority = game_.handle != nullptr;
     if (!game_.handle) game_.handle = OpenProcess(SYNCHRONIZE, FALSE, entry.pid);
@@ -136,10 +139,11 @@ void GameMonitor::killProcesses(const std::vector<std::wstring>& names) {
 
 void GameMonitor::limitProcesses(const std::vector<std::wstring>& names) {
     const auto entries = snapshotProcesses();
+    const DWORD self = GetCurrentProcessId(); // Same guard as killProcesses: a self-entry must not throttle the service.
     for (const auto& name : names) {
         const auto key = processKey(name);
         for (const auto& e : entries) {
-            if (!matches(e, key) || e.pid == game_.pid) continue;
+            if (!matches(e, key) || e.pid == self || e.pid == game_.pid) continue;
             DWORD error = 0; long status = 0;
             const bool cpu = restrictToLastCpu(e.pid, error);
             if (!cpu) log_.warn(L"无法限制进程 " + describe(e.name, e.pid) + L" 的 CPU：" + Log::errorText(error));
@@ -161,9 +165,13 @@ void GameMonitor::stopApplications(const std::vector<std::wstring>& names, DWORD
             if (e.session != session || !matches(e, key) || e.pid == self) continue;
             if (fs::samePath(imagePath(e.pid), self_)) {
                 // Our own client: ask it to stop auto-fire and release keys itself.
+                // Even when the quit event cannot be signalled (the client may not
+                // have created it yet), honour the same 5s grace before killing so
+                // it gets the chance to exit by itself and release held keys.
                 bool asked = false;
                 if (HANDLE quit = OpenEventW(EVENT_MODIFY_STATE, FALSE, kClientQuitEvent)) { asked = SetEvent(quit) != FALSE; CloseHandle(quit); }
-                if (asked && waitExit(e.pid, 5000)) { log_.info(L"游戏退出后连发程序已自行关闭 " + describe(e.name, e.pid)); continue; }
+                if (waitExit(e.pid, 5000)) { log_.info(L"游戏退出后连发程序已自行关闭 " + describe(e.name, e.pid)); continue; }
+                if (!asked) log_.warn(L"无法通知连发程序退出（退出通知不可用），已等待 5 秒后强制结束");
             }
             DWORD error = 0;
             if (terminate(e.pid, 5000, error)) log_.info(L"游戏退出后已关闭 " + describe(e.name, e.pid));

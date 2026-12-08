@@ -22,6 +22,16 @@ using namespace dafclient;
 constexpr wchar_t kMutex[] = L"Global\\DNFAutoFire.Client.{B797BFB2-305A-44DC-9E06-76D6CC424419}";
 constexpr UINT_PTR kHealthTimer = 0xDAF1;
 std::wstring executable() { return fs::modulePath(); }
+// exception::what() is UTF-8; byte-to-wchar promotion would mangle any non-ASCII
+// (e.g. the Chinese runtime_error in this file) into mojibake in the message box.
+std::wstring utf8ToWide(const std::string& text) {
+    if (text.empty()) return L"";
+    const int needed = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), nullptr, 0);
+    if (needed <= 0) return std::wstring(text.begin(), text.end()); // Fallback for malformed UTF-8.
+    std::wstring out(static_cast<size_t>(needed), L'\0');
+    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), out.data(), needed);
+    return out;
+}
 bool administrator() {
     SID_IDENTIFIER_AUTHORITY nt = SECURITY_NT_AUTHORITY;
     PSID group = nullptr; BOOL member = FALSE;
@@ -330,7 +340,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         if (!ui.create(true, !startHidden)) throw std::runtime_error("Cannot create main window");
         runtime->window = ui.window();
         QuitListener quitListener;
-        quitListener.start(ui.window());
+        // A failed listener means the service's quit event (release keys before
+        // its 5s force-kill) goes unnoticed; surface that instead of failing silently.
+        if (!quitListener.start(ui.window())) ui.setStatus(L"无法监听后台服务的退出通知，服务关闭游戏时按键释放可能延迟");
         const bool ready = runtime->configure(ui.currentProfile(), ui.settings(), false);
         if (!ready) report();
         if (initial.autoStart) {
@@ -392,7 +404,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     } catch (const std::exception& error) {
         if (runtime) runtime->shutdown();
         if (self) { std::fprintf(stderr, "Self-test failed: %s\n", error.what()); return 20; }
-        std::wstring detail; for (const unsigned char c : std::string(error.what())) detail.push_back(c);
+        const std::wstring detail = utf8ToWide(error.what());
         MessageBoxW(nullptr, (L"客户端启动或配置失败：\n" + detail).c_str(), L"DNF 连发工具", MB_ICONERROR);
         return 1;
     } catch (...) {

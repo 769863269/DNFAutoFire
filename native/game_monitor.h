@@ -30,7 +30,6 @@ private:
         HANDLE handle = nullptr;        // SYNCHRONIZE (+ query/set information when granted)
         bool canSetPriority = false;
         std::wstring key;
-        ServiceOptions options;         // Options in effect when the game started.
         unsigned long long actionsDue = 0, nextPriority = 0, nextExitPoll = 0;
         bool actionsDone = false, priorityLogged = false, priorityFailureLogged = false;
     };

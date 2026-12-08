@@ -110,8 +110,8 @@ bool LauncherMonitor::isLauncher(const std::wstring& path) {
     const auto manifest = fs::join(directory, L"filelist.json");
     const auto stamp = fs::stamp(manifest);
     auto& cached = identities_[lower(path)];
-    if (stamp.exists && cached.manifestTime == stamp.writeTime + stamp.size) return cached.launcher;
-    cached.manifestTime = stamp.exists ? stamp.writeTime + stamp.size : 0;
+    if (stamp.exists && cached.manifest == stamp) return cached.launcher;
+    cached.manifest = stamp.exists ? stamp : fs::Stamp{};
     cached.launcher = false;
     if (!stamp.exists || stamp.size > 1024 * 1024) return false;
     if (!fs::isFile(fs::join(directory, L"resources\\app.asar")) || !fs::isFile(fs::join(directory, L"uninstall.json"))) return false;

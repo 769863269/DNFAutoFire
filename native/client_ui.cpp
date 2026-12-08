@@ -1188,7 +1188,11 @@ struct ClientUi::Impl : UiHost {
             const bool dark = options.theme != L"light";
             id = id * 31 + (dark ? 1 : 0);
             id = id * 31 + (breathe ? 1 : 0);
-            for (const auto& k : keys) id = id * 1315423911ULL + (keyOn(k.id) ? 1 : 0) + int(occupied(k.id)) * 2;
+            for (size_t i = 0; i < keys.size(); ++i) {
+                const auto& k = keys[i];
+                id = id * 1315423911ULL + (keyOn(k.id) ? 1 : 0)
+                    + int(occupied(k.id)) * 2 + (isPressed(IdKey + int(i)) ? 4 : 0);
+            }
             for (const auto& k : extKeys()) id = id * 1315423911ULL + (keyOn(k) ? 1 : 0);
             id = id * 31 + profile.keys.size();
             id = id * 31 + (options.oneKeyRun.enabled ? 1 : 0);

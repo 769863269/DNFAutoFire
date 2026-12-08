@@ -5,6 +5,7 @@
 #include "config_schema.h"
 #include "win_fs.h"
 #include <algorithm>
+#include <cstring>
 #include <cwctype>
 #include <sstream>
 #include <stdexcept>
@@ -19,6 +20,15 @@ std::wstring trim(std::wstring s) {
 }
 std::wstring lower(std::wstring s) { for (auto& c : s) c = wchar_t(towlower(c)); return s; }
 bool equal(const std::wstring& a, const std::wstring& b) { return lower(a) == lower(b); }
+std::wstring utf8ToWide(const char* text) {
+    if (!text || !*text) return L"";
+    const int length = static_cast<int>(std::strlen(text));
+    const int needed = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, length, nullptr, 0);
+    if (needed <= 0) return std::wstring(text, text + length); // Malformed UTF-8 fallback.
+    std::wstring out(static_cast<size_t>(needed), L'\0');
+    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, length, out.data(), needed);
+    return out;
+}
 unsigned number(const std::wstring& s, unsigned fallback, unsigned low, unsigned high) {
     const auto text = trim(s);
     if (text.empty()) return fallback;
@@ -173,11 +183,14 @@ std::wstring decodeLegacyText(const std::string& bytes) {
             return text;
         }
     }
-    size_t start = bytes.compare(0, 3, "\xef\xbb\xbf") == 0 ? 3 : 0;
+    const size_t bom = bytes.compare(0, 3, "\xef\xbb\xbf") == 0 ? 3 : 0;
+    size_t start = bom;
     if (bytes.size() == start) return L"";
     UINT cp = CP_UTF8;
     int count = MultiByteToWideChar(cp, MB_ERR_INVALID_CHARS, bytes.data() + start, static_cast<int>(bytes.size() - start), nullptr, 0);
-    if (!count) { cp = CP_ACP; start = 0; count = MultiByteToWideChar(cp, 0, bytes.data(), static_cast<int>(bytes.size()), nullptr, 0); }
+    // On ANSI fallback keep skipping the UTF-8 BOM: decoding EF BB BF as CP_ACP
+    // would prepend mojibake to the first key of an ANSI/GB2312 config.
+    if (!count) { cp = CP_ACP; start = bom; count = MultiByteToWideChar(cp, 0, bytes.data() + start, static_cast<int>(bytes.size() - start), nullptr, 0); }
     if (!count) throw std::runtime_error("Cannot decode configuration.");
     std::wstring text(static_cast<size_t>(count), L'\0');
     MultiByteToWideChar(cp, 0, bytes.data() + start, static_cast<int>(bytes.size() - start), text.data(), count);
@@ -248,6 +261,9 @@ MigrationReport migrateLegacyConfig(const std::wstring& directory) {
     const auto dev = fs::join(directory, kLegacyServiceDevJsonName);
     if (!fs::isFile(ini) && !fs::isFile(app) && !fs::isFile(dev)) return report;
     fs::ConfigLock lock; // Client and service may start together; the second caller sees no legacy file.
+    // Without the machine-wide lock two starters could both import; keep legacy
+    // files untouched instead (the migration retries on the next start).
+    if (!lock.owned()) { report.error = L"config.json 锁不可用，本次跳过旧配置迁移"; return report; }
     try {
         Value root = Value::object();
         if (fs::isFile(target)) {
@@ -261,7 +277,7 @@ MigrationReport migrateLegacyConfig(const std::wstring& directory) {
         const auto note = [&](const wchar_t* file, const std::exception& error) {
             if (!problems.empty()) problems += L"；";
             problems += std::wstring(file) + L"：";
-            for (const unsigned char c : std::string(error.what())) problems.push_back(wchar_t(c));
+            problems += utf8ToWide(error.what());
         };
         // Each legacy file is imported on its own, so a damaged one never blocks the other.
         if (fs::isFile(ini)) {

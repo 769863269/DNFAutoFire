@@ -12,6 +12,7 @@
 #include "service_log.h"
 #include "win_fs.h"
 #include <algorithm>
+#include <cstring>
 
 namespace dafclient::svc {
 namespace {
@@ -20,16 +21,24 @@ struct Host {
     SERVICE_STATUS status{};
     HANDLE stop = nullptr;
     DWORD checkpoint = 0;
+    // report() runs on the SCM control-handler thread and on the service main
+    // thread (start/stop edges); a plain ++checkpoint and field writes could
+    // otherwise tear or jump backwards under concurrent SCM polls.
+    SRWLOCK lock = SRWLOCK_INIT;
 } host;
 
 void report(DWORD state, DWORD exitCode = NO_ERROR, DWORD waitHint = 0) {
+    AcquireSRWLockExclusive(&host.lock);
     host.status.dwServiceType = SERVICE_WIN32_OWN_PROCESS;
     host.status.dwCurrentState = state;
     host.status.dwWin32ExitCode = exitCode;
     host.status.dwWaitHint = waitHint;
     host.status.dwControlsAccepted = state == SERVICE_RUNNING ? SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN : 0;
     host.status.dwCheckPoint = state == SERVICE_RUNNING || state == SERVICE_STOPPED ? 0 : ++host.checkpoint;
-    if (host.handle) SetServiceStatus(host.handle, &host.status);
+    const SERVICE_STATUS_HANDLE handle = host.handle;
+    SERVICE_STATUS status = host.status;
+    ReleaseSRWLockExclusive(&host.lock);
+    if (handle) SetServiceStatus(handle, &status);
 }
 DWORD WINAPI control(DWORD code, DWORD, void*, void*) {
     switch (code) {
@@ -42,7 +51,16 @@ DWORD WINAPI control(DWORD code, DWORD, void*, void*) {
     default: return ERROR_CALL_NOT_IMPLEMENTED;
     }
 }
-std::wstring widen(const char* text) { std::wstring out; for (const char* p = text; *p; ++p) out.push_back(wchar_t(static_cast<unsigned char>(*p))); return out; }
+std::wstring widen(const char* text) {
+    // exception::what() is UTF-8; bytewise promotion mangles non-ASCII into mojibake.
+    if (!text || !*text) return L"";
+    const int length = static_cast<int>(std::strlen(text));
+    const int needed = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, length, nullptr, 0);
+    if (needed <= 0) { std::wstring out; for (const unsigned char* p = reinterpret_cast<const unsigned char*>(text); *p; ++p) out.push_back(wchar_t(*p)); return out; }
+    std::wstring out(static_cast<size_t>(needed), L'\0');
+    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, length, out.data(), needed);
+    return out;
+}
 std::wstring joinNames(const std::vector<std::wstring>& names) {
     std::wstring out;
     for (const auto& n : names) { if (!out.empty()) out += L", "; out += n; }
@@ -114,9 +132,23 @@ void WINAPI serviceMain(DWORD, wchar_t**) {
     host.stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!host.stop) { report(SERVICE_STOPPED, GetLastError()); return; }
     DWORD exitCode = NO_ERROR;
-    try { run(); } catch (...) { exitCode = ERROR_SERVICE_SPECIFIC_ERROR; }
+    try {
+        run();
+    } catch (const std::exception& error) {
+        // run()'s Log is already gone by the time serviceMain would catch, so log
+        // here while the file sink still exists; an empty service.log defeats diagnosis.
+        Log(fs::join(fs::join(fs::directoryOf(fs::modulePath()), kLogDirectory), kServiceLogName))
+            .error(std::wstring(L"服务因未处理的异常停止：") + widen(error.what()));
+        exitCode = ERROR_SERVICE_SPECIFIC_ERROR;
+    } catch (...) {
+        Log(fs::join(fs::join(fs::directoryOf(fs::modulePath()), kLogDirectory), kServiceLogName))
+            .error(L"服务因未知异常停止");
+        exitCode = ERROR_SERVICE_SPECIFIC_ERROR;
+    }
     CloseHandle(host.stop); host.stop = nullptr;
+    AcquireSRWLockExclusive(&host.lock);
     host.status.dwServiceSpecificExitCode = exitCode ? 1 : 0;
+    ReleaseSRWLockExclusive(&host.lock);
     report(SERVICE_STOPPED, exitCode);
 }
 } // namespace

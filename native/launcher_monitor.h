@@ -11,6 +11,7 @@
 #include "client_config.h"
 #include "process_util.h"
 #include "service_log.h"
+#include "win_fs.h"
 
 namespace dafclient::svc {
 
@@ -38,7 +39,7 @@ private:
         unsigned long long nextConfigAttempt = 0, nextCloseAttempt = 0, gameExitedAt = 0;
         bool gameWasObserved = false, gameExited = false, configHandled = false;
     };
-    struct Identity { unsigned long long manifestTime = 0; bool launcher = false; };
+    struct Identity { fs::Stamp manifest = {}; bool launcher = false; };
     bool isLauncher(const std::wstring& path);
     LauncherConfigStatus configure(const std::wstring& executable, std::wstring& configPath, std::string& error);
     int stopVerified(const std::vector<Candidate>& group, const Key& key);
