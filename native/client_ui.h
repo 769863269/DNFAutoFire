@@ -19,6 +19,9 @@ struct UiCallbacks {
     // Called after every committed (automatically saved) change; the runtime
     // re-applies it, keeping the current running state.
     std::function<void(const Profile&, const Settings&)> settingsChanged;
+    // Reconfigure without changing the running state. Used by the engine-restart
+    // action when the engine is stopped, so no hook is briefly installed.
+    std::function<bool(const Profile&, const Settings&, bool)> reconfigure;
     std::function<void()> quit;
     std::function<void(const std::wstring&)> reportError;
 };
@@ -41,6 +44,9 @@ public:
     void quickSwitch();
     bool start(bool saveFirst = true);
     bool stop();
+    // Rebuild the engine/hook from the current config. When not running, only
+    // reconfigure the stopped engine without briefly installing the hook.
+    bool restartEngine();
     void toggle();
     // Hotkey (game = the foreground DNF window) or tray menu: toggle, then show the
     // in-game notice in the bottom-right corner of the game (never takes focus).

@@ -562,6 +562,13 @@ struct ClientUi::Impl : UiHost {
         setRunning(false);
         return true;
     }
+    // Rebuild from the current config. While running, stop+start keeps the state;
+    // while stopped, a plain reconfigure(false) avoids a transient hook install.
+    bool restartEngine() {
+        if (running) return stop() && start(false);
+        if (callbacks.reconfigure) return callbacks.reconfigure(profile, options, false);
+        return start(false) && stop(); // Fallback for hosts without reconfigure.
+    }
     void setRunning(bool state) {
         running = state;
         if (trayAdded) {
@@ -1188,6 +1195,9 @@ struct ClientUi::Impl : UiHost {
             const bool dark = options.theme != L"light";
             id = id * 31 + (dark ? 1 : 0);
             id = id * 31 + (breathe ? 1 : 0);
+            // The offscreen target is created at the current DPI; folding scale
+            // into the id invalidates the bitmap if it ever changes at runtime.
+            id = id * 31 + (unsigned long long)(scale * 1000.f);
             for (size_t i = 0; i < keys.size(); ++i) {
                 const auto& k = keys[i];
                 id = id * 1315423911ULL + (keyOn(k.id) ? 1 : 0)
@@ -1281,10 +1291,10 @@ struct ClientUi::Impl : UiHost {
             std::wstring measured;
             if (statRunning) {
                 wchar_t rate[32]{}; swprintf_s(rate, L"%.1f", statRate / 2.0);
-                measured = L"实测 ~" + std::wstring(rate) + L" 次/秒 · 跳期 " + std::to_wstring(statSkipped)
+                measured = L"注入 ~" + std::wstring(rate) + L" 次/秒 · 跳期 " + std::to_wstring(statSkipped)
                     + (statHighRes ? L" · 高精度时钟" : L" · 普通时钟");
             } else {
-                measured = L"实测 — · 启动连发后显示";
+                measured = L"注入 — · 启动连发后显示";
             }
             canvas.text(measured, sans(11), cx, 556, t.text3);
             Font big = mono(32, 600); big.tracking = -0.64f;
@@ -1860,8 +1870,7 @@ struct ClientUi::Impl : UiHost {
             canvas.text(L"引擎行为异常时，可按当前配置整体重建（不中断连发状态）", sans(12), 881, y + 10, t.text3);
             link(IdRestart, 1180, y + 10, L"重启引擎", [this] {
                 flush();
-                const bool wasRunning = running;
-                const bool ok = wasRunning ? (stop() && start(false)) : start(false) && stop();
+                const bool ok = restartEngine();
                 showMessage(ok ? L"引擎已按当前配置重建" : L"引擎重启失败，请查看底部错误信息", !ok);
                 invalidate();
             }, false);
@@ -2465,7 +2474,7 @@ struct ClientUi::Impl : UiHost {
             try { self->paint(); } catch (...) {}
             EndPaint(window, &ps); return 0;
         }
-        case WM_SIZE: self->canvas.resize(LOWORD(lParam), HIWORD(lParam)); self->updateAnimation(); return 0;
+        case WM_SIZE: self->canvas.resize(LOWORD(lParam), HIWORD(lParam)); self->canvas.dropCache(); self->updateAnimation(); return 0;
         case WM_MOUSEMOVE: case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_LBUTTONDBLCLK: case WM_RBUTTONUP:
             try { self->mouse(message, lParam); } catch (...) { self->showMessage(L"操作未完成，请检查输入值和配置文件写入权限。", true); }
             return 0;
@@ -2650,6 +2659,10 @@ bool ClientUi::start(bool saveFirst) {
     return false;
 }
 bool ClientUi::stop() { return impl_->stop(); }
+bool ClientUi::restartEngine() {
+    try { return impl_->restartEngine(); } catch (...) { impl_->showMessage(L"引擎重启失败，请检查设置与配置文件。", true); }
+    return false;
+}
 void ClientUi::toggle() { if (impl_->running) stop(); else start(); }
 void ClientUi::toggleRun(HWND game) {
     try { impl_->toggleRun(game); } catch (...) { impl_->showMessage(L"无法保存一键奔跑开关。", true); }

@@ -330,6 +330,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             if (!ok) report();
             return ok;
         };
+        callbacks.reconfigure = [&](const Profile& p, const Settings& s, bool enabled) {
+            const bool ok = runtime->configure(p, s, enabled);
+            if (!ok) report();
+            return ok;
+        };
         callbacks.settingsChanged = [&](const Profile& p, const Settings& s) {
             if (s.onSystemStart != startup) { startupShortcut(s.onSystemStart); startup = s.onSystemStart; }
             const bool active = runtime->running;
