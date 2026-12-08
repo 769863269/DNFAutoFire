@@ -1,0 +1,9 @@
+config.ini
+config.json
+logs/
+build/
+dist/
+.codegraph/
+__pycache__/
+*.pyc
+venv/
