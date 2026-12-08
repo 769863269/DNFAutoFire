@@ -111,6 +111,11 @@ public:
     // Draws a single line with its CSS line box centered at centerY.
     void text(const std::wstring& text, const Font& font, float x, float centerY, Color color,
               Align align = Align::Left, float maxWidth = 0.f);
+    // Wraps text into lines no wider than maxWidth, drawing each line box at
+    // topY + i * lineHeight (the first line's box is centered at topY + lineHeight/2).
+    // Returns the number of lines drawn. Long unbroken words are split by character.
+    int textWrapped(const std::wstring& text, const Font& font, float x, float topY, float maxWidth,
+                    float lineHeight, Color color);
 
 private:
     ID2D1SolidColorBrush* brush(Color color);

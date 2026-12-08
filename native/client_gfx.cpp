@@ -540,4 +540,29 @@ void Canvas::text(const std::wstring& value, const Font& font, float x, float ce
     rt()->DrawTextLayout(D2D1::Point2F(left, baseline - ascent), l, brush(c), D2D1_DRAW_TEXT_OPTIONS_NONE);
 }
 
+int Canvas::textWrapped(const std::wstring& value, const Font& font, float x, float topY, float maxWidth,
+                        float lineHeight, Color color) {
+    if (muted_ || value.empty() || color.a <= 0 || !target_ || maxWidth <= 0.f) return 0;
+    std::wstring line;
+    int lines = 0;
+    const auto flush = [&] {
+        if (!line.empty()) {
+            text(line, font, x, topY + (lines + .5f) * lineHeight, color);
+            ++lines;
+            line.clear();
+        }
+    };
+    for (size_t i = 0; i < value.size(); ++i) {
+        const wchar_t ch = value[i];
+        if (ch == L'\r') continue;
+        if (ch == L'\n') { flush(); continue; }
+        std::wstring next = line;
+        next.push_back(ch);
+        if (!line.empty() && textWidth(next, font) > maxWidth) flush();
+        line.push_back(ch);
+    }
+    flush();
+    return lines;
+}
+
 } // namespace dafclient::gfx

@@ -123,7 +123,7 @@ float ToolboxPanel::paintDirectory(UiHost& host, float y) {
     auto& c = host.uiCanvas();
     const auto& t = host.uiTheme();
     host.uiSection(y, L"游戏目录"); y += 27.4f;
-    const float h = 118;
+    const float h = 142;
     const auto card = box(864, y, 392, h);
     c.fillRound(card, 12, t.surface2); c.insetRing(card, 12, t.line, 1);
     const bool detecting = busy_ && busyText_ == L"正在识别游戏目录…";
@@ -132,17 +132,17 @@ float ToolboxPanel::paintDirectory(UiHost& host, float y) {
     if (detecting) {
         c.text(busyText_, sans(14, 600), 907, y + 26, t.text);
         host.uiSpinner(907 + c.textWidth(busyText_, sans(14, 600)) + 10, y + 26);
-        c.text(L"正在查找运行中的 DNF、启动器、注册表和常见安装位置", sans(12), 881, y + 52, t.text2, Align::Left, 360);
+        c.textWrapped(L"正在查找运行中的 DNF、启动器、注册表和常见安装位置", sans(12), 881, y + 40, 360, 16, t.text2);
     } else if (found) {
-        c.text(directory_, mono(12.5f), 907, y + 26, t.text, Align::Left, 330);
-        c.text(L"来源：" + source_, sans(12), 881, y + 52, t.text2, Align::Left, 360);
+        c.textWrapped(directory_, mono(12.5f), 907, y + 14, 330, 16, t.text);
+        c.textWrapped(L"来源：" + source_, sans(12), 881, y + 46, 360, 16, t.text2);
     } else {
         c.text(L"未找到游戏目录", sans(14, 600), 907, y + 26, t.text);
-        c.text(L"自动识别失败，请选择包含 DNF.exe 的游戏根目录", sans(12), 881, y + 52, t.text2, Align::Left, 360);
+        c.textWrapped(L"自动识别失败，请选择包含 DNF.exe 的游戏根目录", sans(12), 881, y + 40, 360, 16, t.text2);
     }
     if (!busy_) {
         float x = 881;
-        const float by = y + 72;
+        const float by = y + 96;
         x += host.uiButton(IdChoose, x, by, L"选择目录…", found ? ButtonStyle::Normal : ButtonStyle::Primary, [this, &host] { chooseFolder(host); }) + 8;
         x += host.uiButton(IdDetect, x, by, L"重新识别", ButtonStyle::Normal, [this, &host] {
             try { store_.saveGameDirectory(L""); } catch (...) {}
@@ -194,7 +194,7 @@ float ToolboxPanel::paintComponents(UiHost& host, float y) {
         sans(12), 1256, y + 16, t.text3, Align::Right);
     y += 44;
     // Component list, grouped as in the script.
-    const float rowH = 32;
+    const float rowH = 38;
     size_t gameRows = 0;
     for (const auto& item : items_) if (item.group == toolbox::Group::Game) ++gameRows;
     const float listH = 12 + (gameRows ? 26 + gameRows * rowH : 0) + 26 + (items_.size() - gameRows) * rowH + 8;
@@ -212,7 +212,7 @@ float ToolboxPanel::paintComponents(UiHost& host, float y) {
         const auto state = i < states_.size() ? states_[i] : toolbox::State::NotInstalled;
         const Color tagColor = state == toolbox::State::Disabled ? t.accentText : state == toolbox::State::Normal ? t.text : t.text3;
         const wchar_t* tag = state == toolbox::State::Disabled ? L"已禁用" : state == toolbox::State::Normal ? L"未禁用" : L"未安装";
-        c.text(item.label, sans(13), 881, ry + rowH / 2, state == toolbox::State::NotInstalled ? t.text3 : t.text, Align::Left, 280);
+        c.textWrapped(item.label, sans(13), 881, ry + 2, 280, 17, state == toolbox::State::NotInstalled ? t.text3 : t.text);
         // A small LED mirrors the keycaps: lit when the component is disabled.
         const float lx = 1239 - c.textWidth(tag, sans(12)) - 10;
         const float lit = host.uiAnim(IdRow + int(i), state == toolbox::State::Disabled ? 1.f : 0.f, 260);
@@ -221,8 +221,8 @@ float ToolboxPanel::paintComponents(UiHost& host, float y) {
         ry += rowH;
     }
     y += listH + 10;
-    c.text(L"不会改动下载与更新组件：BackgroundDownloader、Tencentdl、TenioDL、TesService、", sans(11.5f), 864, y + 8, t.text3, Align::Left, 392);
-    c.text(L"QQDownload、QQMiniDL、DeskUpdate、TXPTOP、TXFTN。", sans(11.5f), 864, y + 26, t.text3, Align::Left, 392);
+    c.textWrapped(L"不会改动下载与更新组件：BackgroundDownloader、Tencentdl、TenioDL、TesService、QQDownload、QQMiniDL、DeskUpdate、TXPTOP、TXFTN。",
+        sans(11.5f), 864, y, 392, 16, t.text3);
     return y + 36;
 }
 
@@ -230,18 +230,18 @@ float ToolboxPanel::paintCleaning(UiHost& host, float y) {
     auto& c = host.uiCanvas();
     const auto& t = host.uiTheme();
     host.uiSection(y, L"清理与修复"); y += 27.4f;
-    const float rowH = 64;
+    const float rowH = 74;
     c.insetRing(box(864, y, 392, rowH * 2), 12, t.line, 1);
     const bool ready = !directory_.empty() && !busy_;
     const auto row = [&](float ry, int id, const wchar_t* title, const wchar_t* detail, const wchar_t* label, const wchar_t* confirmLabel,
                          ButtonStyle style, std::function<void()> click) {
         c.text(title, sans(13, 500), 881, ry + 22, t.text);
-        c.text(detail, sans(11.5f), 881, ry + 42, t.text2, Align::Left, 250);
+        c.textWrapped(detail, sans(11.5f), 881, ry + 32, 250, 16, t.text2);
         const std::wstring text = confirm_ == id ? confirmLabel : label;
         const float w = host.uiButtonWidth(text);
         host.uiHitsEnabled(ready);
         c.setOpacity(ready ? 1.f : .45f);
-        host.uiButton(id, 1239 - w, ry + 16, text, confirm_ == id ? ButtonStyle::Danger : style, std::move(click));
+        host.uiButton(id, 1239 - w, ry + 21, text, confirm_ == id ? ButtonStyle::Danger : style, std::move(click));
         c.setOpacity(1.f);
         host.uiHitsEnabled(true);
     };
