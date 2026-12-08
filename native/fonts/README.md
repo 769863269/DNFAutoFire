@@ -5,7 +5,7 @@
 | 文件 | 字体 | 字重 |
 | --- | --- | --- |
 | NotoSansSC-Regular/Medium/SemiBold.ttf | Noto Sans SC 2.004 | 400 / 500 / 600 |
-| JetBrainsMono-Regular/Medium/SemiBold/Bold.ttf | JetBrains Mono 2.211 | 400 / 500 / 600 / 700 |
+| JetBrainsMono-Regular/SemiBold/Bold.ttf | JetBrains Mono 2.211 | 400 / 600 / 700 |
 
 两款字体均采用 SIL Open Font License 1.1，许可证全文见 [OFL.txt](OFL.txt)。
 

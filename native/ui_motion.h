@@ -41,6 +41,11 @@ public:
     // Call at the start of each frame; pending() then tells whether another frame is needed.
     void beginFrame() { pending_ = false; enabled_ = systemEnabled(); }
     bool pending() const { return pending_; }
+    // Whether `key` is still travelling (target not yet reached).
+    bool travelling(int key) {
+        const auto found = tweens_.find(key);
+        return found != tweens_.end() && !(found->second.current == found->second.to);
+    }
     static bool systemEnabled() {
         BOOL on = TRUE;
         return !SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &on, 0) || on;

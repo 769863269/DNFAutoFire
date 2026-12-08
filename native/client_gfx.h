@@ -8,6 +8,7 @@
 #include <windows.h>
 #include <d2d1.h>
 #include <dwrite.h>
+#include <functional>
 #include <string>
 #include <unordered_map>
 
@@ -71,6 +72,11 @@ public:
     void resize(UINT width, UINT height);
     bool begin(Color clear);
     void end(); // Discards device resources when the device is lost.
+    // Offscreen bitmap cache for static regions. `drawCached` blits the cached
+    // bitmap when `contentId` matches, otherwise runs `paint` into a compatible
+    // bitmap, keeps it, and blits it. DIP coordinates are preserved.
+    void drawCached(unsigned long long contentId, const std::function<void()>& paint);
+    void dropCache() { dropCacheImpl(); }
     float scale() const { return scale_; }
 
     // Multiplies every color alpha, for disabled or de-emphasised regions.
@@ -119,8 +125,16 @@ private:
     ID2D1Factory* factory_ = nullptr;
     ID2D1HwndRenderTarget* target_ = nullptr;
     ID2D1SolidColorBrush* brush_ = nullptr;
+    ID2D1SolidColorBrush* cacheBrush_ = nullptr;
     ID2D1StrokeStyle* roundStroke_ = nullptr;
     ID2D1StrokeStyle* dashStroke_ = nullptr;
+    ID2D1BitmapRenderTarget* cacheTarget_ = nullptr;
+    ID2D1Bitmap* cacheBitmap_ = nullptr;
+    unsigned long long cacheId_ = 0;
+    // While capturing a cached region, draw commands are redirected here.
+    ID2D1RenderTarget* targetOverride_ = nullptr;
+    ID2D1RenderTarget* rt() { return targetOverride_ ? targetOverride_ : static_cast<ID2D1RenderTarget*>(target_); }
+    void dropCacheImpl(); // Defined in the .cpp where release() is visible.
     std::unordered_map<unsigned long long, IDWriteTextFormat*> formats_;
     std::unordered_map<std::wstring, IDWriteTextLayout*> layouts_;
     std::unordered_map<int, ID2D1Geometry*> icons_;

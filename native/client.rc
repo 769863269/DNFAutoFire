@@ -11,9 +11,8 @@
 202 RCDATA "fonts/NotoSansSC-Medium.ttf"
 203 RCDATA "fonts/NotoSansSC-SemiBold.ttf"
 204 RCDATA "fonts/JetBrainsMono-Regular.ttf"
-205 RCDATA "fonts/JetBrainsMono-Medium.ttf"
-206 RCDATA "fonts/JetBrainsMono-SemiBold.ttf"
-207 RCDATA "fonts/JetBrainsMono-Bold.ttf"
+205 RCDATA "fonts/JetBrainsMono-SemiBold.ttf"
+206 RCDATA "fonts/JetBrainsMono-Bold.ttf"
 1 VERSIONINFO
 FILEVERSION DAF_VERSION_MAJOR,DAF_VERSION_MINOR,DAF_VERSION_PATCH,DAF_VERSION_BUILD
 PRODUCTVERSION DAF_VERSION_MAJOR,DAF_VERSION_MINOR,DAF_VERSION_PATCH,DAF_VERSION_BUILD

@@ -39,6 +39,10 @@ constexpr UINT kTrayMessage = WM_APP + 0x27;
 constexpr UINT_PTR kSaveTimer = 0xDA01, kAnimTimer = 0xDA02, kServiceTimer = 0xDA03, kServiceSaveTimer = 0xDA04, kFrameTimer = 0xDA05, kAuxTimer = 0xDA06,
     kNoticeTimer = 0xDA07;
 constexpr UINT kSaveDelayMs = 400;
+// Animation frame cadence: 15ms fights the 60Hz vblank (16.67ms), so every
+// third frame lands after two vblanks and the eye sees a stutter. 16ms is the
+// closest timer value that stays in lock-step with the display refresh.
+constexpr UINT kFrameIntervalMs = 16;
 constexpr float kW = 1280.f, kH = 800.f;
 constexpr wchar_t kFullVersion[] = L"v" DAF_VERSION_STRING; // native/version.h: title bar and about card
 enum TrayCommand : UINT { TrayToggle = 1, TrayRun, TrayQuick, TrayShow, TrayExit };
@@ -55,7 +59,7 @@ enum : int {
     IdMenuRename, IdMenuClone, IdMenuDelete, IdMenuPanel, IdAddCombo, IdScopeAll, IdScopeOne,
     IdGuardDec, IdGuardInc, IdGapDec, IdGapInc, IdPressDec, IdPressInc, IdJzDec, IdJzInc,
     IdAutoSw, IdLoginSw, IdWinSw, IdBeepSw, IdExtPanel, IdQuickChip, IdService, IdToolbox, IdCapPower,
-    IdCfgExport, IdCfgImport,
+    IdCfgExport, IdCfgImport, IdRestart,
     IdKey = 1000, IdExtKey = 1200, IdTab = 1300, IdOverflowItem = 1400,
     IdComboSelect = 2000, IdComboDelete = 2100, IdComboDelay = 2200,
     IdCapRun = 3000, IdCapRunHotkey = 3010, IdCapQuick, IdCapLvShot, IdCapZfShot, IdCapJz, IdCapLvAdd, IdCapZfAdd,
@@ -218,7 +222,7 @@ struct ClientUi::Impl : UiHost {
     Motion auxMotion, fadeMotion;
     bool auxFraming = false, quickPending = false, trayPending = false;
     // Runs while the quick-switch / tray windows fade in or animate their content.
-    void ensureAuxFrames() { if (!auxFraming && main) { SetTimer(main, kAuxTimer, 15, nullptr); auxFraming = true; } }
+    void ensureAuxFrames() { if (!auxFraming && main) { SetTimer(main, kAuxTimer, kFrameIntervalMs, nullptr); auxFraming = true; } }
     void auxTick() {
         fadeMotion.beginFrame();
         const auto fade = [&](HWND window, int key) {
@@ -283,6 +287,8 @@ struct ClientUi::Impl : UiHost {
     float scroll = 0.f, scrollTarget = 0.f, contentHeight = 0.f; // scroll eases toward scrollTarget.
     Edit editing = Edit::None; int editCombo = -1, editStep = -1;
     int quickSel = 0, quickHover = -1, quickScroll = 0;
+    std::wstring quickFilter;                        // type-to-filter inside the quick switch
+    std::vector<std::wstring> quickShown;            // filtered view of names (indices into names)
     DWORD animStart = GetTickCount();
 
     Impl(HINSTANCE h, Store& s, UiCallbacks cb) : instance(h), store(s), callbacks(std::move(cb)), servicePanel(s, fs::modulePath()), toolboxPanel(s) {}
@@ -357,6 +363,10 @@ struct ClientUi::Impl : UiHost {
     unsigned countFor(size_t i) const {
         if (i < names.size() && names[i] == profile.name) return keyCount(profile);
         return i < counts.size() ? counts[i] : 0;
+    }
+    unsigned countFor(const std::wstring& name) const {
+        for (size_t i = 0; i < names.size(); ++i) if (names[i] == name) return countFor(i);
+        return 0;
     }
     void refreshCount() {
         for (size_t i = 0; i < names.size(); ++i) if (names[i] == profile.name && i < counts.size()) counts[i] = keyCount(profile);
@@ -853,11 +863,16 @@ struct ClientUi::Impl : UiHost {
     }
 
     // ---------------------------------------------------------------- painting
+    bool boardStatic = false; // Keycap press/hover motion has settled; board bitmap may be reused.
     void paint() {
         const auto& t = theme();
         hits.clear();
         motion.beginFrame();
         if (!canvas.begin(t.bg)) return;
+        // The keyboard cache is only valid while no keycap press/hover motion is
+        // still travelling; a moving cap must repaint until it settles. Computed
+        // before paintKeyboard() so this frame already knows whether it can blit.
+        boardStatic = !(motion.travelling(AnimPress) || motion.travelling(AnimHover));
         paintHeader(); paintProfiles(); paintKeyboard(); paintCards(); paintFooter();
         // Popovers fade in with a slight drop and fade out without taking clicks.
         const auto popover = [&](int key, bool open, void (Impl::*paintFn)()) {
@@ -877,7 +892,7 @@ struct ClientUi::Impl : UiHost {
         if (shownDrawer != Drawer::None) paintDrawer(d);
         canvas.end();
         // Keep producing frames only while something is moving.
-        if (motion.pending() && !framing) { SetTimer(main, kFrameTimer, 15, nullptr); framing = true; }
+        if (motion.pending() && !framing) { SetTimer(main, kFrameTimer, kFrameIntervalMs, nullptr); framing = true; }
         else if (!motion.pending() && framing) { KillTimer(main, kFrameTimer); framing = false; }
         if (editing != Edit::None && drawer != Drawer::Combo && editing == Edit::Delay) cancelEdit();
         if (editing == Edit::Text && drawer != Drawer::Service) cancelEdit();
@@ -1161,11 +1176,50 @@ struct ClientUi::Impl : UiHost {
             const std::wstring n = std::to_wstring(count);
             canvas.text(n, number, right - lw - 6, cy, t.text, Align::Right);
         }
-        // Key board.
+        // Key board. While no keycap animation is in flight and the running LED
+        // is not breathing, the whole board is blitted from a cached bitmap —
+        // the most expensive region of the frame (~104 keycaps). The content id
+        // covers every input to the drawing: theme, layout and per-key state.
         const float bx = 84, by = 163;
         const bool breathe = running;
         const auto& keys = boardKeys();
+        const auto boardId = [&] {
+            unsigned long long id = 0x626f617264; // "board"
+            const bool dark = options.theme != L"light";
+            id = id * 31 + (dark ? 1 : 0);
+            id = id * 31 + (breathe ? 1 : 0);
+            for (const auto& k : keys) id = id * 1315423911ULL + (keyOn(k.id) ? 1 : 0) + int(occupied(k.id)) * 2;
+            for (const auto& k : extKeys()) id = id * 1315423911ULL + (keyOn(k) ? 1 : 0);
+            id = id * 31 + profile.keys.size();
+            id = id * 31 + (options.oneKeyRun.enabled ? 1 : 0);
+            return id;
+        }();
+        if (!breathe && boardStatic) {
+            canvas.drawCached(boardId, [&] { paintBoard(keys, bx, by, false); paintIndicatorStrip(bx, by); });
+            // The cached blit skips the paint closure, so key hit areas must be
+            // registered separately — otherwise the board loses its clicks.
+            for (size_t i = 0; i < keys.size(); ++i) registerKeycapHit(keys[i], bx, by, IdKey + int(i));
+        } else {
+            paintBoard(keys, bx, by, breathe);
+            paintIndicatorStrip(bx, by);
+        }
+    }
+    void paintBoard(const std::vector<BoardKey>& keys, float bx, float by, bool breathe) {
         for (size_t i = 0; i < keys.size(); ++i) keycap(keys[i], bx, by, IdKey + int(i), breathe);
+    }
+    // Hit area only — same geometry and click semantics as keycap(), without drawing.
+    void registerKeycapHit(const BoardKey& k, float bx, float by, int id) {
+        const bool on = keyOn(k.id);
+        const Occupied occ = occupied(k.id);
+        const float oy = motion.value(AnimPress + id, isPressed(id) ? 1.5f : 0.f, 70);
+        const auto r = box(bx + k.x, by + k.y + oy, k.w, k.h);
+        hit(D2D1::RectF(r.left, r.top - oy, r.right, r.bottom), id, [this, k, on, occ] {
+            if (occ != Occupied::None && !on) return; // Reserved by a feature; the footer explains.
+            setKey(k.id, !on);
+        });
+    }
+    void paintIndicatorStrip(float bx, float by) {
+        const auto& t = theme();
         // Status LEDs in the numpad's indicator strip.
         const auto strip = box(bx + 921, by, 191, 44);
         canvas.insetRing(strip, 8, t.caseLine, 1);
@@ -1796,7 +1850,18 @@ struct ClientUi::Impl : UiHost {
                 const auto svc = servicePanel.summary();
                 line(4, L"后台服务", svc.state + L" · " + svc.detail, false);
             }
-            y += rows * 24.f + 10.f + 24;
+            y += rows * 24.f + 10.f;
+            // Manual engine restart: rebuilds the schedule and keyboard hook from
+            // the saved config without leaving the running state.
+            canvas.text(L"引擎行为异常时，可按当前配置整体重建（不中断连发状态）", sans(12), 881, y + 10, t.text3);
+            link(IdRestart, 1180, y + 10, L"重启引擎", [this] {
+                flush();
+                const bool wasRunning = running;
+                const bool ok = wasRunning ? (stop() && start(false)) : start(false) && stop();
+                showMessage(ok ? L"引擎已按当前配置重建" : L"引擎重启失败，请查看底部错误信息", !ok);
+                invalidate();
+            }, false);
+            y += 24 + 24;
         }
         const auto about = box(864, y, 392, 65);
         // Config backup: whole-file export / import of config.json.
@@ -1899,7 +1964,7 @@ struct ClientUi::Impl : UiHost {
     // ---------------------------------------------------------------- quick switch
     void invalidateQuick() { if (quick) InvalidateRect(quick, nullptr, FALSE); }
     float quickHeight() const {
-        const size_t rows = std::min<size_t>(names.size(), 8);
+        const size_t rows = std::min<size_t>(quickShown.empty() ? names.size() : quickShown.size(), 8);
         return 52 + 10 + rows * 50.f - 4 + 10 + 46;
     }
     void paintQuick() {
@@ -1914,8 +1979,11 @@ struct ClientUi::Impl : UiHost {
         const auto kr = box(342 - kw, 15, kw, 22);
         quickCanvas.keyShape(kr, 5, t.capTop, t.capSide, 2); quickCanvas.ring(kr, 5, t.line2, 1);
         quickCanvas.text(label, mono(11), kr.left + 7, 25, t.text);
+        // Filter row: shows the live query (or the placeholder) under the title.
+        const auto& query = quickFilter.empty() ? std::wstring(L"输入以筛选…") : quickFilter;
+        quickCanvas.text(query, sans(11.5f), 18, 44, quickFilter.empty() ? t.text3 : t.text);
         quickCanvas.fill(box(0, 52, w, 1), t.line);
-        const size_t rows = std::min<size_t>(names.size(), 8);
+        const size_t rows = std::min<size_t>(quickShown.size(), 8);
         {
             // The selection glides between rows as ↑ / ↓ are pressed.
             const float sy = auxMotion.value(AnimQuickSel, 62 + float(quickSel - quickScroll) * 50.f, 130);
@@ -1926,17 +1994,18 @@ struct ClientUi::Impl : UiHost {
         }
         for (size_t r = 0; r < rows; ++r) {
             const size_t i = r + size_t(quickScroll);
-            if (i >= names.size()) break;
+            if (i >= quickShown.size()) break;
+            const auto& name = quickShown[i];
             const float y = 62 + r * 50.f;
-            const bool sel = int(i) == quickSel, current = names[i] == profile.name;
+            const bool sel = int(i) == quickSel, current = name == profile.name;
             if (current && running) { quickCanvas.glow(27, y + 23, 3, 10, t.ledGlow); quickCanvas.fillCircle(27, y + 23, 3, t.led); }
             else quickCanvas.fillCircle(27, y + 23, 3, current ? t.led : t.ledOff);
             float right = 336;
-            const auto count = std::to_wstring(countFor(i)) + L" 键";
+            const auto count = std::to_wstring(countFor(name)) + L" 键";
             quickCanvas.text(count, mono(11.5f), right, y + 23, t.text3, Align::Right);
             right -= quickCanvas.textWidth(count, mono(11.5f)) + 12;
             if (current) { quickCanvas.text(L"当前", sans(11), right, y + 23, t.accentText, Align::Right); right -= quickCanvas.textWidth(L"当前", sans(11)) + 12; }
-            quickCanvas.text(names[i], sans(14, sel ? 600 : 400), 42, y + 23, t.text, Align::Left, right - 42);
+            quickCanvas.text(name, sans(14, sel ? 600 : 400), 42, y + 23, t.text, Align::Left, right - 42);
         }
         const float fy = h - 46;
         quickCanvas.fill(box(0, fy, w, 1), t.line);
@@ -1962,6 +2031,8 @@ struct ClientUi::Impl : UiHost {
         if (names.empty()) return;
         const auto found = std::find(names.begin(), names.end(), profile.name);
         quickSel = found == names.end() ? 0 : int(found - names.begin());
+        quickFilter.clear();
+        applyQuickFilter();
         quickScroll = std::max(0, quickSel - 7);
         HMONITOR monitor = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTONEAREST);
         MONITORINFO info{}; info.cbSize = sizeof(info); GetMonitorInfoW(monitor, &info);
@@ -1976,20 +2047,46 @@ struct ClientUi::Impl : UiHost {
         invalidateQuick(); updateAnimation();
     }
     void quickStart() {
-        if (quickSel < 0 || size_t(quickSel) >= names.size()) return;
-        const auto name = names[size_t(quickSel)];
+        if (quickSel < 0 || size_t(quickSel) >= quickShown.size()) return;
+        const auto name = quickShown[size_t(quickSel)];
         ShowWindow(quick, SW_HIDE);
         if (switchProfile(name) && start(false)) showNotice(nullptr, L"已切换到「" + name + L"」", L"连发运行中", true);
     }
+    // Type-to-filter for the quick switch: rebuilds the visible row list and
+    // keeps the selection anchored on the current profile when possible.
+    void applyQuickFilter() {
+        quickShown.clear();
+        if (quickFilter.empty()) {
+            for (size_t i = 0; i < names.size(); ++i) quickShown.push_back(names[i]);
+            return;
+        }
+        const auto needle = lower(quickFilter);
+        for (const auto& name : names) {
+            auto hay = lower(name);
+            if (hay.find(needle) != std::wstring::npos) quickShown.push_back(name);
+        }
+        if (quickShown.empty()) { quickSel = -1; return; }
+        // Prefer keeping the current profile selected if it still matches.
+        const auto cur = std::find(quickShown.begin(), quickShown.end(), profile.name);
+        quickSel = cur != quickShown.end() ? int(cur - quickShown.begin()) : 0;
+        if (quickSel < quickScroll) quickScroll = quickSel;
+        if (quickSel >= quickScroll + 8) quickScroll = quickSel - 7;
+    }
     void quickKey(WPARAM vk) {
-        const int n = int(names.size());
-        if (vk == VK_UP && n) quickSel = (quickSel + n - 1) % n;
-        else if (vk == VK_DOWN && n) quickSel = (quickSel + 1) % n;
+        const int n = int(quickShown.size());
+        if (vk == VK_BACK) {
+            if (!quickFilter.empty()) { quickFilter.pop_back(); applyQuickFilter(); }
+        } else if (vk == VK_UP && n > 0) quickSel = (quickSel + n - 1) % n;
+        else if (vk == VK_DOWN && n > 0) quickSel = (quickSel + 1) % n;
         else if (vk == VK_RETURN || vk == VK_SPACE) { quickStart(); return; }
         else if (vk == VK_ESCAPE) { ShowWindow(quick, SW_HIDE); return; }
         if (quickSel < quickScroll) quickScroll = quickSel;
         if (quickSel >= quickScroll + 8) quickScroll = quickSel - 7;
         invalidateQuick();
+    }
+    void quickChar(WCHAR ch) {
+        if (ch == VK_BACK || ch == VK_ESCAPE || ch == VK_RETURN || ch == VK_SPACE) return;
+        if (ch >= 0x20) { quickFilter += ch; applyQuickFilter(); invalidateQuick(); }
     }
 
     // ---------------------------------------------------------------- window plumbing
@@ -2005,7 +2102,7 @@ struct ClientUi::Impl : UiHost {
     void updateAnimation() {
         const bool need = main && ((IsWindowVisible(main) && !IsIconic(main) && (running || capture)) ||
                                    (quick && IsWindowVisible(quick) && running));
-        if (need && !animating) { SetTimer(main, kAnimTimer, 33, nullptr); animating = true; }
+        if (need && !animating) { SetTimer(main, kAnimTimer, 30, nullptr); animating = true; }
         else if (!need && animating) { KillTimer(main, kAnimTimer); animating = false; }
     }
     void applyEditColors() {
@@ -2426,11 +2523,12 @@ struct ClientUi::Impl : UiHost {
         case WM_SIZE: quickCanvas.resize(LOWORD(lParam), HIWORD(lParam)); return 0;
         case WM_ACTIVATE: if (LOWORD(wParam) == WA_INACTIVE) { ShowWindow(quick, SW_HIDE); updateAnimation(); } return 0;
         case WM_KEYDOWN: case WM_SYSKEYDOWN: quickKey(wParam); return 0;
+        case WM_CHAR: quickChar(static_cast<WCHAR>(wParam)); return 0;
         case WM_MOUSEMOVE: case WM_LBUTTONUP: {
             const float y = float(GET_Y_LPARAM(lParam)) / scale;
             const int row = y >= 62 ? int((y - 62) / 50) : -1;
             const int index = row + quickScroll;
-            if (row >= 0 && row < 8 && index < int(names.size())) {
+            if (row >= 0 && row < 8 && index < int(quickShown.size())) {
                 if (quickSel != index) { quickSel = index; invalidateQuick(); }
                 if (message == WM_LBUTTONUP) quickStart();
             }

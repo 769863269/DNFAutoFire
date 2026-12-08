@@ -10,8 +10,9 @@ namespace dafclient::gfx {
 namespace {
 template <typename T> void release(T*& p) { if (p) { p->Release(); p = nullptr; } }
 
-// Resource ids in client.rc.
-constexpr int kFontResources[] = {201, 202, 203, 204, 205, 206, 207};
+// Resource ids in client.rc. JetBrains Mono ships only the weights the UI uses
+// (400 Regular, 600 SemiBold, 700 Bold); the 500 Medium cut was dead weight.
+constexpr int kFontResources[] = {201, 202, 203, 204, 205, 206};
 constexpr int kGdiSansResource = 201, kGdiMonoResource = 204;
 
 struct FontState {
@@ -321,7 +322,13 @@ bool Canvas::attach(HWND window, float scale) {
     return true;
 }
 
-void Canvas::discard() { release(brush_); release(target_); }
+void Canvas::discard() {
+    release(brush_); release(target_);
+    release(cacheBrush_); release(cacheBitmap_); release(cacheTarget_);
+    cacheId_ = 0;
+}
+
+void Canvas::dropCacheImpl() { release(cacheBitmap_); cacheId_ = 0; }
 
 void Canvas::resize(UINT width, UINT height) {
     if (target_ && FAILED(target_->Resize(D2D1::SizeU(width, height)))) discard();
@@ -356,22 +363,55 @@ void Canvas::end() {
     if (layouts_.size() > 1500) { for (auto& l : layouts_) release(l.second); layouts_.clear(); }
 }
 
-ID2D1SolidColorBrush* Canvas::brush(Color c) {
-    brush_->SetColor(D2D1::ColorF(c.r, c.g, c.b, c.a * opacity_ * layer_));
-    return brush_;
+void Canvas::drawCached(unsigned long long contentId, const std::function<void()>& paint) {
+    if (!target_ || muted_) { if (muted_) paint(); return; }
+    if (cacheId_ == contentId && cacheBitmap_) {
+        target_->DrawBitmap(cacheBitmap_);
+        return;
+    }
+    if (!cacheTarget_) {
+        if (FAILED(target_->CreateCompatibleRenderTarget(&cacheTarget_))) { paint(); return; }
+        cacheTarget_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        cacheTarget_->SetDpi(96.f * scale_, 96.f * scale_);
+    }
+    cacheTarget_->BeginDraw();
+    cacheTarget_->Clear(D2D1::ColorF(0, 0, 0, 0));
+    targetOverride_ = cacheTarget_; // Draw commands re-enter Canvas methods, redirected here.
+    const unsigned long long previousId = cacheId_;
+    cacheId_ = contentId; // Nested drawCached calls inherit the id check.
+    paint();
+    cacheId_ = previousId;
+    targetOverride_ = nullptr;
+    if (FAILED(cacheTarget_->EndDraw())) { release(cacheBitmap_); return; }
+    release(cacheBitmap_);
+    if (FAILED(cacheTarget_->GetBitmap(&cacheBitmap_))) return;
+    cacheId_ = contentId;
+    target_->DrawBitmap(cacheBitmap_);
 }
 
-void Canvas::pushClip(const D2D1_RECT_F& rect) { target_->PushAxisAlignedClip(rect, D2D1_ANTIALIAS_MODE_ALIASED); }
-void Canvas::popClip() { target_->PopAxisAlignedClip(); }
+ID2D1SolidColorBrush* Canvas::brush(Color c) {
+    // Inside a cached capture, draw into cacheTarget_, which needs its own brush.
+    ID2D1RenderTarget* current = rt();
+    ID2D1SolidColorBrush* b = current == target_ ? brush_ : cacheBrush_;
+    if (!b) {
+        if (FAILED(current->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0, 1), &b))) return nullptr;
+        if (current == target_) brush_ = b; else cacheBrush_ = b;
+    }
+    b->SetColor(D2D1::ColorF(c.r, c.g, c.b, c.a * opacity_ * layer_));
+    return b;
+}
 
-void Canvas::fill(const D2D1_RECT_F& r, Color c) { if (muted_) return; if (c.a > 0) target_->FillRectangle(r, brush(c)); }
+void Canvas::pushClip(const D2D1_RECT_F& rect) { rt()->PushAxisAlignedClip(rect, D2D1_ANTIALIAS_MODE_ALIASED); }
+void Canvas::popClip() { rt()->PopAxisAlignedClip(); }
+
+void Canvas::fill(const D2D1_RECT_F& r, Color c) { if (muted_) return; if (c.a > 0) rt()->FillRectangle(r, brush(c)); }
 void Canvas::fillRound(const D2D1_RECT_F& r, float radius, Color c) { if (muted_) return;
     if (c.a <= 0 || r.right <= r.left || r.bottom <= r.top) return;
-    target_->FillRoundedRectangle(D2D1::RoundedRect(r, radius, radius), brush(c));
+    rt()->FillRoundedRectangle(D2D1::RoundedRect(r, radius, radius), brush(c));
 }
 void Canvas::strokeRound(const D2D1_RECT_F& r, float radius, Color c, float w, bool dashed) { if (muted_) return;
     if (c.a <= 0) return;
-    target_->DrawRoundedRectangle(D2D1::RoundedRect(r, radius, radius), brush(c), w, dashed ? dashStroke_ : nullptr);
+    rt()->DrawRoundedRectangle(D2D1::RoundedRect(r, radius, radius), brush(c), w, dashed ? dashStroke_ : nullptr);
 }
 void Canvas::ring(const D2D1_RECT_F& r, float radius, Color c, float w) {
     const float h = w / 2;
@@ -396,7 +436,7 @@ void Canvas::shadow(const D2D1_RECT_F& r, float radius, Color c, float offsetY, 
 }
 void Canvas::fillCircle(float cx, float cy, float rad, Color c) { if (muted_) return;
     if (c.a <= 0) return;
-    target_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), rad, rad), brush(c));
+    rt()->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), rad, rad), brush(c));
 }
 void Canvas::glow(float cx, float cy, float inner, float outer, Color c) {
     if (c.a <= 0 || outer <= inner) return;
@@ -411,7 +451,7 @@ void Canvas::glow(float cx, float cy, float inner, float outer, Color c) {
 }
 void Canvas::line(float x1, float y1, float x2, float y2, Color c, float w, bool dashed) { if (muted_) return;
     if (c.a <= 0) return;
-    target_->DrawLine(D2D1::Point2F(x1, y1), D2D1::Point2F(x2, y2), brush(c), w, dashed ? dashStroke_ : nullptr);
+    rt()->DrawLine(D2D1::Point2F(x1, y1), D2D1::Point2F(x2, y2), brush(c), w, dashed ? dashStroke_ : nullptr);
 }
 void Canvas::polyline(const D2D1_POINT_2F* points, size_t count, Color c, float w) { if (muted_) return;
     if (count < 2) return;
@@ -420,7 +460,7 @@ void Canvas::polyline(const D2D1_POINT_2F* points, size_t count, Color c, float 
         sink->BeginFigure(points[0], D2D1_FIGURE_BEGIN_HOLLOW);
         sink->AddLines(points + 1, UINT32(count - 1));
         sink->EndFigure(D2D1_FIGURE_END_OPEN); sink->Close();
-        target_->DrawGeometry(geometry, brush(c), w, roundStroke_);
+        rt()->DrawGeometry(geometry, brush(c), w, roundStroke_);
     }
     release(sink); release(geometry);
 }
@@ -433,9 +473,9 @@ void Canvas::icon(Icon icon, float x, float y, float size, Color c) { if (muted_
     ID2D1Geometry* geometry = iconGeometry(icon);
     if (!geometry || c.a <= 0) return;
     const float s = size / 24.f;
-    target_->SetTransform(D2D1::Matrix3x2F::Scale(s, s) * D2D1::Matrix3x2F::Translation(x + dx_, y + dy_));
-    target_->DrawGeometry(geometry, brush(c), 1.7f, roundStroke_);
-    target_->SetTransform(D2D1::Matrix3x2F::Translation(dx_, dy_));
+    rt()->SetTransform(D2D1::Matrix3x2F::Scale(s, s) * D2D1::Matrix3x2F::Translation(x + dx_, y + dy_));
+    rt()->DrawGeometry(geometry, brush(c), 1.7f, roundStroke_);
+    rt()->SetTransform(D2D1::Matrix3x2F::Translation(dx_, dy_));
 }
 
 IDWriteTextFormat* Canvas::format(const Font& font) {
@@ -497,7 +537,7 @@ void Canvas::text(const std::wstring& value, const Font& font, float x, float ce
     float left = x;
     if (align == Align::Center) left = x - width / 2.f;
     else if (align == Align::Right) left = x - width;
-    target_->DrawTextLayout(D2D1::Point2F(left, baseline - ascent), l, brush(c), D2D1_DRAW_TEXT_OPTIONS_NONE);
+    rt()->DrawTextLayout(D2D1::Point2F(left, baseline - ascent), l, brush(c), D2D1_DRAW_TEXT_OPTIONS_NONE);
 }
 
 } // namespace dafclient::gfx
