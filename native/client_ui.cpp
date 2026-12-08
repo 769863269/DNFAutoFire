@@ -1868,8 +1868,8 @@ struct ClientUi::Impl : UiHost {
             y += rows * 24.f + 10.f;
             // Manual engine restart: rebuilds the schedule and keyboard hook from
             // the saved config without leaving the running state.
-            canvas.text(L"异常时重建，不中断连发", sans(12), 881, y + 10, t.text3);
-            link(IdRestart, 1239, y + 10, L"重启引擎", [this] {
+            canvas.text(L"异常时重建，不中断连发", sans(12), 881, y + 10, t.text3, Align::Left, 270.f);
+            link(IdRestart, 1200, y + 10, L"重启引擎", [this] {
                 flush();
                 const bool ok = restartEngine();
                 if (ok) showMessage(L"引擎已按当前配置重建", false);
@@ -1884,8 +1884,8 @@ struct ClientUi::Impl : UiHost {
         sectionTitle(y, L"配置备份"); y += 27.4f;
         group(y, 45);
         canvas.text(L"导出 / 导入完整配置", sans(12.5f), 881, y + 16, t.text2, Align::Left, 270.f);
-        link(IdCfgImport, 1162, y + 16, L"导入…", [this] { importConfig(); });
-        link(IdCfgExport, 1239, y + 16, L"导出…", [this] { exportConfig(); });
+        link(IdCfgImport, 1110, y + 16, L"导入…", [this] { importConfig(); });
+        link(IdCfgExport, 1200, y + 16, L"导出…", [this] { exportConfig(); });
         y += 45 + 24;
         canvas.fillRound(about, 12, t.surface2);
         const auto keyIcon = box(880, y + 17.5f, 30, 30);
