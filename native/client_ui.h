@@ -61,7 +61,7 @@ public:
     // Semantic operations behind the mouse UI; also used by automated tests.
     bool keyEnabled(const std::wstring& key) const;
     void setKeyEnabled(const std::wstring& key, bool enabled);
-    void setTiming(unsigned downMs, unsigned upMs);
+    void setTiming(std::uint64_t downUs, std::uint64_t upUs);
     void setRunScope(bool perProfile);
     std::vector<std::wstring> runKeys() const;
     bool selectProfile(const std::wstring& name);

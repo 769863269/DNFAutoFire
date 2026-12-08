@@ -288,6 +288,17 @@ unsigned Value::integer(unsigned fallback, unsigned low, unsigned high) const {
     if (n > double(high)) return high;
     return unsigned(n);
 }
+std::uint64_t Value::integer64(std::uint64_t fallback, std::uint64_t low, std::uint64_t high) const {
+    if (type_ != Type::Number || !std::isfinite(number_)) return fallback;
+    const double n = std::trunc(number_);
+    // double holds integers exactly up to 2^53; our range (<= 3.6e9) is far below.
+    if (n < double(low)) return low;
+    if (n > double(high)) return high;
+    return static_cast<std::uint64_t>(n);
+}
+Value Value::fromUint64(std::uint64_t value) {
+    Value v; v.type_ = Type::Number; v.number_ = double(value); return v;
+}
 std::vector<std::wstring> Value::stringList() const {
     std::vector<std::wstring> result;
     if (type_ == Type::Array) for (const auto& item : array_) if (item.isString()) result.push_back(item.str());

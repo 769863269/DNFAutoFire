@@ -209,6 +209,16 @@ int main(int argc, char** argv) {
         store.saveProfile(stored);
         const auto reread = store.loadProfile(stored.name);
         check(reread.downMs == 1 && reread.upMs == 1, "clamped timing round-trips unchanged (written value equals read-back value)");
+        // A fine sub-millisecond field written by an earlier save must not
+        // survive once the timing returns to whole milliseconds: loadProfile
+        // prefers the fine field, so a stale downUs would override the ms value.
+        {
+            auto fine = timingProfile; fine.downUs = 7500; fine.downMs = 7; store.saveProfile(fine);
+            check(store.loadProfile(fine.name).down() == 7500, "sub-millisecond down timing is stored in the fine field");
+            auto whole = fine; whole.downUs = 0; whole.downMs = 9; store.saveProfile(whole);
+            const auto back = store.loadProfile(whole.name);
+            check(back.downUs == 0 && back.down() == 9000, "returning to whole milliseconds clears the stale fine field");
+        }
         auto zeroJz = timingProfile; zeroJz.jianZongDelayMs = 0; store.saveProfile(zeroJz);
         const auto jzBack = store.loadProfile(zeroJz.name);
         store.saveProfile(jzBack);

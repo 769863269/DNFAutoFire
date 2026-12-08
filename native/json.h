@@ -4,6 +4,7 @@
 // UTF-16 std::wstring (the Win32 native form); files are read and written as UTF-8.
 // Objects keep insertion order so hand-edited files stay readable and diffs stay small.
 #include <cstddef>
+#include <cstdint>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -42,6 +43,9 @@ public:
     double number(double fallback) const { return type_ == Type::Number ? number_ : fallback; }
     // Integer read clamped to [low, high]; non-integral numbers are rounded toward zero.
     unsigned integer(unsigned fallback, unsigned low, unsigned high) const;
+    // 64-bit variant for values above the 32-bit range (microsecond timings up to an hour).
+    std::uint64_t integer64(std::uint64_t fallback, std::uint64_t low, std::uint64_t high) const;
+    static Value fromUint64(std::uint64_t value); // Exact 64-bit number node (<= 2^53 safe in double).
     std::wstring string(const std::wstring& fallback = L"") const { return type_ == Type::String ? string_ : fallback; }
     const std::wstring& str() const { return string_; }
     std::vector<std::wstring> stringList() const; // Non-string items are skipped.

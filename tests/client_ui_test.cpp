@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <filesystem>
 #include <iostream>
+#include "../native/client_config.h"
 #include "../native/client_ui.h"
 #include "../native/client_ui_picker.h"
 #include "../native/client_ui_service.h"
@@ -59,7 +60,7 @@ int main() {
         expect(ui.keyEnabled(L"X"),"key cap enables key");
         ui.setKeyEnabled(L"X",false);
         expect(!ui.keyEnabled(L"X"),"key cap disables key");
-        ui.setTiming(1,1);
+        ui.setTiming(1*1000ULL,1*1000ULL);
         expect(ui.status().find(L"7ms")!=std::wstring::npos,"timing below 7ms shows a friendly hint");
         expect(ui.flush(),"automatic save commits");
         auto saved=store.loadProfile(L"Existing");
@@ -71,13 +72,18 @@ int main() {
         }
         expect(future,"unknown future key retained");
         expect(control&&numpad,"original alias text retained");
-        ui.setTiming(0,500);
+        ui.setTiming(0,500*1000ULL);
         expect(ui.currentProfile().downMs==1&&ui.currentProfile().upMs==500,"timing only enforces positive milliseconds");
         ui.flush(); saved=store.loadProfile(L"Existing");
         expect(saved.downMs==1&&saved.upMs==500,"UI timing beyond 100ms survives reload");
-        ui.setTiming(kMaxTimingMs,kMaxTimingMs); ui.flush(); saved=store.loadProfile(L"Existing");
-        expect(saved.downMs==kMaxTimingMs&&saved.upMs==kMaxTimingMs,"full representable timing range survives UI save");
-        ui.setTiming(7,7); ui.flush();
+        ui.setTiming(kMaxTimingUs,kMaxTimingUs); ui.flush(); saved=store.loadProfile(L"Existing");
+        expect(saved.down()==kMaxTimingUs&&saved.up()==kMaxTimingUs,"full representable timing range survives UI save");
+        ui.setTiming(7*1000ULL,7*1000ULL); ui.flush();
+        // Sub-millisecond precision: 7.5 ms down is kept exactly and round-trips.
+        ui.setTiming(7500ULL,7*1000ULL); ui.flush(); saved=store.loadProfile(L"Existing");
+        expect(saved.downUs==7500&&saved.downMs==7,"0.1 ms fire timing kept in the fine field");
+        expect(saved.down()==7500,"effective down timing reads back in microseconds");
+        ui.setTiming(7*1000ULL,7*1000ULL); ui.flush();
 
         ui.setRunScope(true);
         expect(ui.runKeys()[0]==L"W","preset run scope restores saved directions");

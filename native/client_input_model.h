@@ -11,13 +11,17 @@ namespace dafclient {
 using InputTick = std::int64_t; // Monotonic microseconds.
 using KeyCode = unsigned; // scan | (virtual_key << 16), same as engine rules.
 inline unsigned inputId(KeyCode key) { return (key >> 16) == 0x13 ? 512 : key & 0x1ff; }
-struct InputComboStep { KeyCode key = 0; unsigned delayMs = 0; };
+struct InputComboStep { KeyCode key = 0; unsigned delayMs = 0; InputTick delayUs = 0; };
 struct InputCombo { KeyCode trigger = 0; std::vector<InputComboStep> steps; };
 struct InputPlan {
     bool running = false;
     std::array<KeyCode, 4> directions{}; // Up, Down, Left, Right.
     unsigned pressMs = 30, gapMs = 30, guardMs = 140;
+    InputTick pressUs = 0, gapUs = 0, guardUs = 0; // 0 = use the ms fields.
     std::vector<InputCombo> combos;
+    InputTick press() const { return pressUs ? pressUs : InputTick(pressMs) * 1000; }
+    InputTick gap() const { return gapUs ? gapUs : InputTick(gapMs) * 1000; }
+    InputTick guard() const { return guardUs ? guardUs : InputTick(guardMs) * 1000; }
     // Skills the program itself drives (manual autofire keys, profession
     // triggers; combo triggers are implied). Releasing the last of them re-runs
     // a direction that was running at once. Any other key only allows a fresh,
@@ -52,6 +56,9 @@ public:
         plan_.pressMs = (std::max)(plan_.pressMs, 1U);
         plan_.gapMs = (std::max)(plan_.gapMs, 1U);
         plan_.guardMs = (std::max)(plan_.guardMs, 1U);
+        plan_.pressUs = plan_.pressUs ? (std::max)(plan_.pressUs, InputTick(1)) : 0;
+        plan_.gapUs = plan_.gapUs ? (std::max)(plan_.gapUs, InputTick(1)) : 0;
+        plan_.guardUs = plan_.guardUs ? (std::max)(plan_.guardUs, InputTick(1)) : 0;
         for (int i = 0; i < 4; ++i)
             if (plan_.directions[i]) directionId_[inputId(plan_.directions[i])] = true;
         for (const auto& combo : plan_.combos) managed_[inputId(combo.trigger)] = true;
@@ -128,21 +135,21 @@ public:
                 if (busy()) { cancelPending(i); deferToSkills(); break; }
                 setDirectionOutput(i, false);
                 state.stage = Stage::GapFirst;
-                state.due = now + ms(plan_.gapMs);
+                state.due = now + plan_.gap();
                 break;
             case Stage::GapFirst: {
                 const bool repeated = lastMovementDown_ == i;
                 setDirectionOutput(i, true);
                 if (state.full || !repeated) {
                     state.stage = Stage::Tap;
-                    state.due = now + ms(plan_.pressMs);
+                    state.due = now + plan_.press();
                 } else markRunning(i);
                 break;
             }
             case Stage::Tap:
                 setDirectionOutput(i, false);
                 state.stage = Stage::GapLast;
-                state.due = now + ms(plan_.gapMs);
+                state.due = now + plan_.gap();
                 break;
             case Stage::GapLast: {
                 const bool repeated = lastMovementDown_ == i;
@@ -155,7 +162,7 @@ public:
                     state.refresh = false;
                 } else {
                     state.stage = Stage::Tap;
-                    state.due = now + ms(plan_.pressMs);
+                    state.due = now + plan_.press();
                 }
                 break;
             }
@@ -354,12 +361,12 @@ private:
             state.refresh = true;
             setDirectionOutput(owner, false);
             state.stage = Stage::GapFirst;
-            state.due = now + ms(plan_.gapMs);
+            state.due = now + plan_.gap();
         } else {
             state.refresh = false;
             setDirectionOutput(owner, true);
             state.stage = Stage::Confirm;
-            state.due = now + ms(plan_.guardMs);
+            state.due = now + plan_.guard();
         }
     }
     // The previous press of this direction was a short tap whose Down and Up
@@ -441,7 +448,7 @@ private:
                 first.full = true;
                 if (first.stage == Stage::Tap) {
                     setDirectionOutput(j, false);
-                    first.due = now + ms(plan_.gapMs);
+                    first.due = now + plan_.gap();
                 }
                 if (first.stage == Stage::Tap || first.stage == Stage::GapLast)
                     first.stage = Stage::GapFirst;
@@ -453,7 +460,7 @@ private:
         // by a skill or gave up) no longer blocks this direction's own start;
         // the command window below still protects quick ↓→ style inputs.
         const InputTick delay = switching ? ms(90) : sequential
-            ? (std::max)(ms(plan_.guardMs), ms(350) - elapsed) : ms(plan_.guardMs);
+            ? (std::max)(plan_.guard(), ms(350) - elapsed) : plan_.guard();
         state.full = alreadyDown || (!switching && delay > ms(250));
         state.stage = Stage::Confirm;
         state.due = now + delay;
@@ -485,7 +492,7 @@ private:
             if (busy()) deferToSkills();
             if (busy() || pendingOwner(j) >= 0) { suppressed.stage = Stage::Idle; continue; }
             suppressed.stage = Stage::Tap;
-            suppressed.due = now + ms(plan_.pressMs);
+            suppressed.due = now + plan_.press();
         }
         if (!foreground_ || pendingOwner(-1) >= 0) return;
         if (busy()) { deferToSkills(); return; }
@@ -507,7 +514,10 @@ private:
         comboStep_ = 0;
         comboPhase_ = 0;
         comboActive_ = !plan_.combos[comboIndex_].steps.empty();
-        if (comboActive_) comboDue_ = now + ms(plan_.combos[comboIndex_].steps[0].delayMs);
+        if (comboActive_) {
+            const auto& step = plan_.combos[comboIndex_].steps[0];
+            comboDue_ = now + (step.delayUs ? step.delayUs : InputTick(step.delayMs) * 1000);
+        }
     }
     void tickCombo(InputTick now) {
         if (!comboActive_ || failed_ || interrupted_ || comboDue_ > now) return;
@@ -532,7 +542,7 @@ private:
             if (direction >= 0 && dirs_[direction].desired && held(direction)) {
                 send(plan_.directions[direction], true);
                 if (dirs_[direction].stage != Stage::Idle)
-                    dirs_[direction].due = (std::max)(dirs_[direction].due, sink_.clock(now) + ms(plan_.pressMs));
+                    dirs_[direction].due = (std::max)(dirs_[direction].due, sink_.clock(now) + plan_.press());
             }
             ++comboStep_;
             if (comboStep_ == steps.size()) {
@@ -543,7 +553,7 @@ private:
                 if (!comboActive_) resumeAfterSkills(sink_.clock(now));
             } else {
                 comboPhase_ = 0;
-                comboDue_ = now + ms(steps[comboStep_].delayMs);
+                comboDue_ = now + (steps[comboStep_].delayUs ? steps[comboStep_].delayUs : InputTick(steps[comboStep_].delayMs) * 1000);
             }
         }
     }

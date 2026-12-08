@@ -269,7 +269,8 @@ std::vector<Rule> buildRules(const Profile& profile) {
     if (profile.jianZong) {
         const auto key = parseKey(profile.jianZongSkillKey);
         if (auto* rule = ensure(key, false)) {
-            rule->manual = 0; rule->delayUs = std::clamp(profile.jianZongDelayMs, 1u, 10000u) * 1000;
+            rule->manual = 0; rule->delayUs = static_cast<unsigned>(
+                (std::min<std::uint64_t>)((std::max)(profile.jianZongDelay(), std::uint64_t{1}), 10000000ULL));
             trigger(*rule, key);
         }
     }
@@ -336,9 +337,12 @@ void writeSettings(Value& root, const Settings& s) {
     run.set(L"enabled", s.oneKeyRun.enabled);
     for (const auto& k : s.oneKeyRun.keys) checkLine(k);
     run.set(L"keys", keysObject(s.oneKeyRun.keys));
-    run.set(L"pressMs", s.oneKeyRun.pressMs);
-    run.set(L"gapMs", s.oneKeyRun.gapMs);
-    run.set(L"guardMs", s.oneKeyRun.guardMs);
+    run.set(L"pressMs", Value::fromUint64(std::max<std::uint64_t>(s.oneKeyRun.press() / 1000, 1)));
+    run.set(L"gapMs", Value::fromUint64(std::max<std::uint64_t>(s.oneKeyRun.gap() / 1000, 1)));
+    run.set(L"guardMs", Value::fromUint64(std::max<std::uint64_t>(s.oneKeyRun.guard() / 1000, 1)));
+    if (s.oneKeyRun.pressUs % 1000) run.set(L"pressUs", Value::fromUint64(s.oneKeyRun.pressUs));
+    if (s.oneKeyRun.gapUs % 1000) run.set(L"gapUs", Value::fromUint64(s.oneKeyRun.gapUs));
+    if (s.oneKeyRun.guardUs % 1000) run.set(L"guardUs", Value::fromUint64(s.oneKeyRun.guardUs));
     checkLine(s.oneKeyRun.toggleHotkey); run.set(L"toggleHotkey", s.oneKeyRun.toggleHotkey);
 }
 Value comboArray(const std::vector<Combo>& combos) {
@@ -352,7 +356,8 @@ Value comboArray(const std::vector<Combo>& combos) {
             if (!parseKey(step.key)) continue;
             Value entry = Value::object();
             entry.set(L"key", step.key);
-            entry.set(L"delayMs", std::min(step.intervalMs, 3600000u));
+            entry.set(L"delayMs", Value::fromUint64(std::min<std::uint64_t>(stepDelayUs(step) / 1000, 3600000u)));
+            if (step.intervalUs % 1000) entry.set(L"delayUs", Value::fromUint64(step.intervalUs));
             steps.push(std::move(entry));
             if (++count == 5) break;
         }
@@ -373,7 +378,10 @@ std::vector<Combo> combosFrom(const Value& items) {
         for (const auto& step : item.at(L"steps").items()) {
             const auto key = trim(step.at(L"key").string());
             if (!parseKey(key)) continue;
-            combo.steps.push_back({key, step.at(L"delayMs").integer(0, 0, 3600000)});
+            ComboStep parsed{key, step.at(L"delayMs").integer(0, 0, 3600000), 0};
+            parsed.intervalUs = step.at(L"delayUs").integer64(0, 0, 3600000000ULL);
+            if (parsed.intervalUs) parsed.intervalMs = std::min<unsigned>(unsigned(parsed.intervalUs / 1000), 3600000u);
+            combo.steps.push_back(std::move(parsed));
             if (combo.steps.size() >= 5) break;
         }
         if (!combo.steps.empty()) result.push_back(std::move(combo));
@@ -387,16 +395,25 @@ void writeProfile(Value& o, const Profile& p) {
     o.set(L"keys", Value::strings(p.keys));
     // Store what loadProfile will read back: loadProfile clamps to >=1, so
     // writing the raw value would make the on-disk number disagree with the
-    // model the very next time the config is parsed.
-    o.set(L"downMs", std::max(p.downMs, 1u));
-    o.set(L"upMs", std::max(p.upMs, 1u));
+    // model the very next time the config is parsed. The fine *Us fields are
+    // written only for sub-millisecond precision so whole-ms files stay clean.
+    const auto fireMs = [](std::uint64_t us) { return std::max<std::uint64_t>(us / 1000, 1); };
+    o.set(L"downMs", Value::fromUint64(fireMs(p.down())));
+    o.set(L"upMs", Value::fromUint64(fireMs(p.up())));
+    // A stale fine field from an earlier sub-millisecond value must not survive
+    // once the timing is whole milliseconds again: loadProfile prefers the fine
+    // field, so an out-of-date downUs/upUs would silently override the ms value.
+    if (p.downUs % 1000) o.set(L"downUs", Value::fromUint64(p.down())); else o.erase(L"downUs");
+    if (p.upUs % 1000) o.set(L"upUs", Value::fromUint64(p.upUs)); else o.erase(L"upUs");
     const auto group = [&](const wchar_t* name) -> Value& { Value& g = o[name]; if (!g.isObject()) g = Value::object(); return g; };
     Value& lv = group(L"lvRen");
     lv.set(L"enabled", p.lvRen); lv.set(L"shotKey", p.lvRenShotKey); lv.set(L"skillKeys", Value::strings(p.lvRenSkillKeys));
     Value& zf = group(L"zhanFa");
     zf.set(L"enabled", p.zhanFa); zf.set(L"shotKey", p.zhanFaShotKey); zf.set(L"skillKeys", Value::strings(p.zhanFaSkillKeys));
     Value& jz = group(L"jianZong");
-    jz.set(L"enabled", p.jianZong); jz.set(L"skillKey", p.jianZongSkillKey); jz.set(L"delayMs", std::max(p.jianZongDelayMs, 1u));
+    jz.set(L"enabled", p.jianZong); jz.set(L"skillKey", p.jianZongSkillKey);
+    jz.set(L"delayMs", Value::fromUint64(std::max<std::uint64_t>(p.jianZongDelay() / 1000, 1)));
+    if (p.jianZongDelayUs % 1000) jz.set(L"delayUs", Value::fromUint64(p.jianZongDelayUs));
     Value& combo = group(L"combo");
     combo.set(L"enabled", p.combo); combo.set(L"items", comboArray(p.combos));
     Value& run = group(L"oneKeyRun");
@@ -522,6 +539,9 @@ Settings Store::loadSettings() const {
     s.oneKeyRun.pressMs = run.at(L"pressMs").integer(30, 1, kMaxTimingMs);
     s.oneKeyRun.gapMs = run.at(L"gapMs").integer(30, 1, kMaxTimingMs);
     s.oneKeyRun.guardMs = run.at(L"guardMs").integer(kDefaultGuardMs, 1, kMaxTimingMs);
+    s.oneKeyRun.pressUs = run.at(L"pressUs").integer64(0, 0, kMaxTimingUs);
+    s.oneKeyRun.gapUs = run.at(L"gapUs").integer64(0, 0, kMaxTimingUs);
+    s.oneKeyRun.guardUs = run.at(L"guardUs").integer64(0, 0, kMaxTimingUs);
     s.oneKeyRun.toggleHotkey = run.at(L"toggleHotkey").string(L"F10");
     return s;
 }
@@ -535,6 +555,8 @@ Profile Store::loadProfile(const std::wstring& name) const {
     p.keys = o.at(L"keys").stringList();
     p.downMs = o.at(L"downMs").integer(kDefaultFireMs, 1, kMaxTimingMs);
     p.upMs = o.at(L"upMs").integer(kDefaultFireMs, 1, kMaxTimingMs);
+    p.downUs = o.at(L"downUs").integer64(0, 0, kMaxTimingUs);
+    p.upUs = o.at(L"upUs").integer64(0, 0, kMaxTimingUs);
     const Value& lv = o.at(L"lvRen");
     p.lvRen = lv.at(L"enabled").boolean(false);
     p.lvRenShotKey = lv.at(L"shotKey").string(L"Z");
@@ -547,6 +569,7 @@ Profile Store::loadProfile(const std::wstring& name) const {
     p.jianZong = jz.at(L"enabled").boolean(false);
     p.jianZongSkillKey = jz.at(L"skillKey").string(L"A");
     p.jianZongDelayMs = jz.at(L"delayMs").integer(200, 1, 10000);
+    p.jianZongDelayUs = jz.at(L"delayUs").integer64(0, 0, 10000000000ULL);
     const Value& combo = o.at(L"combo");
     p.combo = combo.at(L"enabled").boolean(false);
     p.combos = combosFrom(combo.at(L"items"));

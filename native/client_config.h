@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <memory>
 #include <limits>
 #include <string>
@@ -10,12 +11,20 @@ namespace dafclient {
 // 新方案的默认按下/抬起时长，以及一键奔跑的默认搓招保护；低于默认值时界面给出提示。
 constexpr unsigned kDefaultFireMs = 7;
 constexpr unsigned kDefaultGuardMs = 150;
-// Timing recommendations are advisory. Only positive whole milliseconds and
-// the storage type's representable range constrain user timing values.
+// Timing recommendations are advisory. Only positive timings and the storage
+// type's representable range constrain user timing values. Whole milliseconds
+// are stored in the legacy *Ms fields; finer precision goes to the optional
+// *Us fields (0 = unset, fall back to *Ms * 1000). Us values are 64-bit.
 constexpr unsigned kMaxTimingMs = (std::numeric_limits<unsigned>::max)();
+constexpr std::uint64_t kMaxTimingUs = 3600000ULL * 1000 * 1000; // 1 hour in us.
 inline unsigned increaseTiming(unsigned value, unsigned step = 1) {
     return value + (std::min)(step, kMaxTimingMs - value);
 }
+inline std::uint64_t increaseTimingUs(std::uint64_t value, std::uint64_t step) {
+    return value + (std::min)(step, kMaxTimingUs - value);
+}
+// Milliseconds to microseconds for config-held values; never narrows through 32 bits.
+inline std::uint64_t msToUs(std::uint64_t ms) { return ms * 1000; }
 // Delay after each newly added one-key combo output step.
 constexpr unsigned kDefaultComboDelayMs = 30;
 struct Key {
@@ -38,15 +47,23 @@ bool hotkeysClash(const Hotkey& a, bool aAnyModifiers, const Hotkey& b, bool bAn
 std::vector<std::wstring> splitKeys(const std::wstring& text);
 std::wstring joinKeys(const std::vector<std::wstring>& keys);
 
-struct ComboStep { std::wstring key; unsigned intervalMs = 0; };
+struct ComboStep { std::wstring key; unsigned intervalMs = 0; std::uint64_t intervalUs = 0; };
 struct Combo { std::wstring trigger; std::vector<ComboStep> steps; };
+// Effective step delay in microseconds: the fine field when set, else whole ms.
+inline std::uint64_t stepDelayUs(const ComboStep& step) {
+    return step.intervalUs ? step.intervalUs : msToUs(step.intervalMs);
+}
 std::vector<Combo> parseCombos(const std::wstring& text);
 std::wstring serializeCombos(const std::vector<Combo>& combos);
 struct RunSettings {
     bool enabled = false;
     std::array<std::wstring, 4> keys{{L"Up", L"Down", L"Left", L"Right"}};
     unsigned pressMs = 30, gapMs = 30, guardMs = kDefaultGuardMs;
+    std::uint64_t pressUs = 0, gapUs = 0, guardUs = 0; // 0 = use the ms fields.
     std::wstring toggleHotkey = L"F10";
+    std::uint64_t press() const { return pressUs ? pressUs : msToUs(pressMs); }
+    std::uint64_t gap() const { return gapUs ? gapUs : msToUs(gapMs); }
+    std::uint64_t guard() const { return guardUs ? guardUs : msToUs(guardMs); }
 };
 struct Settings {
     // autoStart: start auto-fire on launch and keep the window in the tray (default on).
@@ -64,10 +81,16 @@ struct Profile {
     std::wstring name;
     std::vector<std::wstring> keys;
     unsigned downMs = kDefaultFireMs, upMs = kDefaultFireMs;
+    std::uint64_t downUs = 0, upUs = 0; // 0 = use the ms fields.
     bool lvRen = false, zhanFa = false, jianZong = false, combo = false;
     std::wstring lvRenShotKey = L"Z", zhanFaShotKey, jianZongSkillKey = L"A";
     std::vector<std::wstring> lvRenSkillKeys, zhanFaSkillKeys;
     unsigned jianZongDelayMs = 200;
+    std::uint64_t jianZongDelayUs = 0; // 0 = use the ms field.
+    // Effective delays in microseconds (fine field when set, else whole ms).
+    std::uint64_t down() const { return downUs ? downUs : msToUs(downMs); }
+    std::uint64_t up() const { return upUs ? upUs : msToUs(upMs); }
+    std::uint64_t jianZongDelay() const { return jianZongDelayUs ? jianZongDelayUs : msToUs(jianZongDelayMs); }
     bool usePresetRunKeys = false;
     std::array<std::wstring, 4> runKeys{{L"Up", L"Down", L"Left", L"Right"}};
     std::vector<Combo> combos;

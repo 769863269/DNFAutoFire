@@ -53,6 +53,9 @@ inline InputPlan makeInputPlan(const Profile& profile, const Settings& settings,
     const auto run = resolveRunSettings(profile, settings);
     plan.running = enabled && run.enabled;
     plan.pressMs = run.pressMs; plan.gapMs = run.gapMs; plan.guardMs = run.guardMs;
+    plan.pressUs = static_cast<InputTick>(run.pressUs);
+    plan.gapUs = static_cast<InputTick>(run.gapUs);
+    plan.guardUs = static_cast<InputTick>(run.guardUs);
     if (plan.running)
         for (unsigned i = 0; i < 4; ++i)
             if (!runKeyOverride(profile, run.keys[i])) plan.directions[i] = parseKey(run.keys[i]).descriptor();
@@ -63,7 +66,8 @@ inline InputPlan makeInputPlan(const Profile& profile, const Settings& settings,
             InputCombo combo; combo.trigger = trigger.descriptor();
             for (const auto& configuredStep : configured.steps) {
                 const auto key = parseKey(configuredStep.key);
-                if (key) combo.steps.push_back({key.descriptor(), configuredStep.intervalMs});
+                if (key) combo.steps.push_back({key.descriptor(), configuredStep.intervalMs,
+                    static_cast<InputTick>(stepDelayUs(configuredStep))});
             }
             if (!combo.steps.empty()) plan.combos.push_back(std::move(combo));
         }

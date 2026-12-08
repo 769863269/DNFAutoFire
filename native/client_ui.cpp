@@ -26,6 +26,15 @@
 namespace dafclient {
 using namespace gfx;
 namespace {
+// Sub-millisecond timing UI: values are held in microseconds in config, shown in
+// milliseconds with one decimal when needed. One stepper click = 100 us = 0.1 ms.
+constexpr std::uint64_t kUsPerClick = 100;
+inline std::wstring formatMs(std::uint64_t us) {
+    wchar_t buf[32]{};
+    if (us % 1000 == 0) swprintf_s(buf, L"%llu", us / 1000);
+    else swprintf_s(buf, L"%.1f", double(us) / 1000.0);
+    return buf;
+}
 constexpr UINT kTrayMessage = WM_APP + 0x27;
 constexpr UINT_PTR kSaveTimer = 0xDA01, kAnimTimer = 0xDA02, kServiceTimer = 0xDA03, kServiceSaveTimer = 0xDA04, kFrameTimer = 0xDA05, kAuxTimer = 0xDA06,
     kNoticeTimer = 0xDA07;
@@ -488,9 +497,13 @@ struct ClientUi::Impl : UiHost {
         invalidate();
         return true;
     }
-    void setTiming(unsigned down, unsigned up) {
-        profile.downMs = std::max(down, 1u); profile.upMs = std::max(up, 1u); changed();
-        if (profile.downMs < kDefaultFireMs || profile.upMs < kDefaultFireMs) showHint(timingHint());
+    void setTiming(std::uint64_t down, std::uint64_t up) {
+        profile.downUs = (std::max)(down, std::uint64_t{1});
+        profile.upUs = (std::max)(up, std::uint64_t{1});
+        profile.downMs = std::max<unsigned>(unsigned(profile.downUs / 1000), 1);
+        profile.upMs = std::max<unsigned>(unsigned(profile.upUs / 1000), 1);
+        changed();
+        if (profile.down() < kDefaultFireMs * 1000ULL || profile.up() < kDefaultFireMs * 1000ULL) showHint(timingHint());
     }
     // Validates and stores the in-game quick-switch hotkey; errors are shown on the field `id`.
     bool applyQuickHotkey(int id, const std::wstring& k) {
@@ -1197,13 +1210,13 @@ struct ClientUi::Impl : UiHost {
         {
             const float x = 40, cx = x + 19;
             card(x); cardTitle(cx, t.accent, L"连发时序");
-            if (profile.downMs != kDefaultFireMs || profile.upMs != kDefaultFireMs) {
+            if (profile.down() != kDefaultFireMs * 1000ULL || profile.up() != kDefaultFireMs * 1000ULL) {
                 const std::wstring reset = L"恢复 " + std::to_wstring(kDefaultFireMs) + L" + " + std::to_wstring(kDefaultFireMs);
                 const float w = canvas.textWidth(reset, sans(12.5f));
                 canvas.text(reset, sans(12.5f), cx + 250 - w, 537, hovered(IdResetTiming) ? t.text : t.text2);
-                hit(box(cx + 250 - w, 527, w, 20), IdResetTiming, [this] { setTiming(kDefaultFireMs, kDefaultFireMs); });
+                hit(box(cx + 250 - w, 527, w, 20), IdResetTiming, [this] { setTiming(kDefaultFireMs * 1000ULL, kDefaultFireMs * 1000ULL); });
             }
-            const double periodMs = double(profile.downMs) + double(profile.upMs);
+            const double periodMs = double(profile.down() + profile.up()) / 1000.0;
             wchar_t hz[32]{}; swprintf_s(hz, L"%.1f", 1000.0 / periodMs);
             // Measured engine readout (from AF_Stats) shown beside the theoretical rate.
             // `edges` counts injected down and up events, so one cycle is two of them.
@@ -1221,7 +1234,7 @@ struct ClientUi::Impl : UiHost {
             const float baseline = 577 + canvas.baselineOffset(big);
             canvas.text(L"次 / 秒 · 每键", sans(12), cx + canvas.textWidth(hz, big) + 6, baseline - canvas.baselineOffset(sans(12)), t.text2);
             // Square wave: one high segment per press, drawn over three cycles.
-            const float cyc = 250.f / 3.f, hi = cyc * float(double(profile.downMs) / periodMs);
+            const float cyc = 250.f / 3.f, hi = cyc * float(profile.down() / double(profile.down() + profile.up()));
             std::vector<D2D1_POINT_2F> pts{{cx, 605 + 30.5f}};
             for (int i = 0; i < 3; ++i) {
                 const float px = cx + cyc * i;
@@ -1231,15 +1244,24 @@ struct ClientUi::Impl : UiHost {
             canvas.line(cx, 635.5f, cx + 250, 635.5f, t.line2, 1, true);
             canvas.polyline(pts.data(), pts.size(), t.accent, 1.6f);
             // Below the default is allowed but flagged: a warm label and value, plus a footer hint on change.
-            const bool fastDown = profile.downMs < kDefaultFireMs, fastUp = profile.upMs < kDefaultFireMs;
+            const bool fastDown = profile.down() < kDefaultFireMs * 1000ULL, fastUp = profile.up() < kDefaultFireMs * 1000ULL;
             canvas.text(fastDown ? L"按下 ms · 偏快" : L"按下 ms", sans(11.5f), cx, 659.5f, fastDown ? t.combo : t.text2);
             canvas.text(fastUp ? L"抬起 ms · 偏快" : L"抬起 ms", sans(11.5f), cx + 130, 659.5f, fastUp ? t.combo : t.text2);
-            stepper(IdDownDec, IdDownInc, cx, 673, 120, std::to_wstring(profile.downMs),
-                [this] { setTiming(profile.downMs - (profile.downMs > 1 ? 1 : 0), profile.upMs); },
-                [this] { setTiming(increaseTiming(profile.downMs), profile.upMs); }, fastDown);
-            stepper(IdUpDec, IdUpInc, cx + 130, 673, 120, std::to_wstring(profile.upMs),
-                [this] { setTiming(profile.downMs, profile.upMs - (profile.upMs > 1 ? 1 : 0)); },
-                [this] { setTiming(profile.downMs, increaseTiming(profile.upMs)); }, fastUp);
+            const auto nudgeDown = [this](std::uint64_t& v, int dir) {
+                const std::uint64_t base = v ? v : profile.down();
+                if (dir < 0) v = base > kUsPerClick ? base - kUsPerClick : 1;
+                else v = increaseTimingUs(base, kUsPerClick);
+            };
+            const auto downStep = [this, nudgeDown] {
+                std::uint64_t v = profile.downUs; nudgeDown(v, -1); setTiming(v, profile.up());
+            };
+            const auto upStep = [this, nudgeDown] {
+                std::uint64_t v = profile.downUs; nudgeDown(v, +1); setTiming(v, profile.up());
+            };
+            stepper(IdDownDec, IdDownInc, cx, 673, 120, formatMs(profile.down()), downStep, upStep, fastDown);
+            const auto upDec = [this] { std::uint64_t v = profile.upUs; v = v > kUsPerClick ? v - kUsPerClick : 1; setTiming(profile.downUs, v); };
+            const auto upInc = [this] { std::uint64_t v = profile.upUs; v = increaseTimingUs(v, kUsPerClick); setTiming(profile.downUs, v); };
+            stepper(IdUpDec, IdUpInc, cx + 130, 673, 120, formatMs(profile.up()), upDec, upInc, fastUp);
         }
         // 2. Class aids.
         {
@@ -1259,7 +1281,7 @@ struct ClientUi::Impl : UiHost {
             row(IdZfRow, IdZfSw, 605, L"战法 · 自动炫纹", profile.zhanFaShotKey.empty() ? std::wstring(L"未设置发射键") :
                 L"发射 " + labelOf(profile.zhanFaShotKey) + L" · " + std::to_wstring(profile.zhanFaSkillKeys.size()) + L" 个技能键",
                 profile.zhanFa, [this] { profile.zhanFa = !profile.zhanFa; changed(); });
-            row(IdJzRow, IdJzSw, 649, L"剑宗 · 帝剑延迟", keyOrUnset(profile.jianZongSkillKey) + L" · 首刀后 " + std::to_wstring(profile.jianZongDelayMs) + L"ms",
+            row(IdJzRow, IdJzSw, 649, L"剑宗 · 帝剑延迟", keyOrUnset(profile.jianZongSkillKey) + L" · 首刀后 " + formatMs(profile.jianZongDelay()) + L"ms",
                 profile.jianZong, [this] { profile.jianZong = !profile.jianZong; changed(); });
         }
         // 3. Combos.
@@ -1298,8 +1320,8 @@ struct ClientUi::Impl : UiHost {
             const float ix = cx + 114;
             const float w = kbd(ix, 595.6f, hotkeyLabel(options.oneKeyRun.toggleHotkey));
             canvas.text(L"游戏内开关", sans(12), ix + w + 8, 595.6f, t.text2);
-            const std::wstring guard = std::to_wstring(options.oneKeyRun.guardMs) + L"ms";
-            canvas.text(guard, mono(12), ix, 623.3f, options.oneKeyRun.guardMs < kDefaultGuardMs ? t.combo : t.text);
+            const std::wstring guard = formatMs(options.oneKeyRun.guard()) + L"ms";
+            canvas.text(guard, mono(12), ix, 623.3f, options.oneKeyRun.guard() < kDefaultGuardMs * 1000ULL ? t.combo : t.text);
             canvas.text(L"后起跑", sans(12), ix + canvas.textWidth(guard, mono(12)) + 8, 623.3f, t.text2);
             canvas.text(profile.usePresetRunKeys ? L"方向键仅本方案" : L"方向键所有方案共用", sans(12), ix, 648.7f, t.text2);
             canvas.setOpacity(1.f);
@@ -1559,9 +1581,9 @@ struct ClientUi::Impl : UiHost {
         y += 78 + 24;
         sectionTitle(y, L"起跑时序"); y += 27.4f;
         {
-            const float guard = float(options.oneKeyRun.guardMs), gap = float(options.oneKeyRun.gapMs), run = 120.f;
-            float wg = 392 * guard / (guard + gap + run), wp = 392 * gap / (guard + gap + run), wr = 392 - wg - wp;
-            if (wp < 44) { const float extra = 44 - wp; wp = 44; wg -= extra * guard / (guard + run); wr = 392 - wg - wp; }
+            const double guard = double(options.oneKeyRun.guard()) / 1000.0, gap = double(options.oneKeyRun.gap()) / 1000.0, run = 120.f;
+            float wg = float(392 * guard / (guard + gap + run)), wp = float(392 * gap / (guard + gap + run)), wr = 392.f - wg - wp;
+            if (wp < 44) { const float extra = 44 - wp; wp = 44; wg -= extra * float(guard / (guard + run)); wr = 392.f - wg - wp; }
             const auto tl = box(864, y, 392, 30);
             canvas.pushClip(intersect(tl, body()));
             canvas.fillRound(tl, 8, t.surface3);
@@ -1571,30 +1593,38 @@ struct ClientUi::Impl : UiHost {
             canvas.fillRound(box(864 + wg + wp - 8, y, wr + 8, 30), 8, t.runSoft);
             canvas.fill(box(864 + wg + wp - 8, y, 8, 30), t.surface);
             canvas.popClip();
-            canvas.text(L"行走 " + std::to_wstring(options.oneKeyRun.guardMs), mono(11), 874, y + 15, t.text2);
-            canvas.text(std::to_wstring(options.oneKeyRun.gapMs), mono(11), 864 + wg + wp / 2, y + 15, t.text3, Align::Center);
+            canvas.text(L"行走 " + formatMs(options.oneKeyRun.guard()), mono(11), 874, y + 15, t.text2);
+            canvas.text(formatMs(options.oneKeyRun.gap()), mono(11), 864 + wg + wp / 2, y + 15, t.text3, Align::Center);
             const float rx = 864 + wg + wp + 10;
             canvas.text(L"奔跑", mono(11), rx, y + 15, t.run);
             canvas.icon(Icon::ArrowRight, rx + canvas.textWidth(L"奔跑", mono(11)) + 6, y + 7.5f, 15, t.run);
         }
         y += 44;
         // advisory: values below it stay allowed but show a warm hint beside the label and in the footer.
-        const auto row = [&](const std::wstring& label, int dec, int inc, unsigned& value, unsigned step,
-                             unsigned advisory, const std::wstring& inline_, std::wstring (*hint)()) {
-            const bool low = advisory && value < advisory;
+        const auto row = [&](const wchar_t* label, int dec, int inc, std::uint64_t RunSettings::*fine,
+                             unsigned RunSettings::*whole, unsigned coarseStep, unsigned advisory,
+                             const std::wstring& inline_, std::wstring (*hint)()) {
+            const auto& run = options.oneKeyRun;
+            const std::uint64_t value = (run.*fine) ? (run.*fine) : std::uint64_t(run.*whole) * 1000;
+            const bool low = advisory && value < advisory * 1000ULL;
             canvas.text(label, sans(13), 864, y + 16, t.text);
             if (low) canvas.text(inline_, sans(12), 864 + canvas.textWidth(label, sans(13)) + 12, y + 16, t.combo);
-            const auto after = [this, &value, advisory, hint] { changed(); if (advisory && value < advisory && hint) showHint(hint()); };
-            stepper(dec, inc, 1084, y, 140, std::to_wstring(value),
-                [&value, step, after] { value = value > step ? value - step : 1; after(); },
-                [&value, step, after] { value = increaseTiming(value, step); after(); }, low);
+            const auto set = [this, fine, whole, advisory, hint](std::uint64_t v) {
+                options.oneKeyRun.*fine = (std::max)(v, std::uint64_t{1});
+                options.oneKeyRun.*whole = std::max<unsigned>(unsigned(options.oneKeyRun.*fine / 1000), 1);
+                changed();
+                if (advisory && options.oneKeyRun.*fine < advisory * 1000ULL && hint) showHint(hint());
+            };
+            stepper(dec, inc, 1084, y, 140, formatMs(value),
+                [set, value, coarseStep] { set(value > coarseStep * 1000ULL ? value - coarseStep * 1000ULL : 1); },
+                [set, value, coarseStep] { set(increaseTimingUs(value, coarseStep * 1000ULL)); }, low);
             canvas.text(L"ms", sans(12), 1236, y + 16, t.text3);
             y += 42;
         };
-        row(L"搓招保护", IdGuardDec, IdGuardInc, options.oneKeyRun.guardMs, 10,
+        row(L"搓招保护", IdGuardDec, IdGuardInc, &RunSettings::guardUs, &RunSettings::guardMs, 10,
             kDefaultGuardMs, L"低于 " + std::to_wstring(kDefaultGuardMs) + L"ms 易误触奔跑", &Impl::guardHint);
-        row(L"双击间隔", IdGapDec, IdGapInc, options.oneKeyRun.gapMs, 5, 0, L"", nullptr);
-        row(L"按键脉冲", IdPressDec, IdPressInc, options.oneKeyRun.pressMs, 5, 0, L"", nullptr);
+        row(L"双击间隔", IdGapDec, IdGapInc, &RunSettings::gapUs, &RunSettings::gapMs, 5, 0, L"", nullptr);
+        row(L"按键脉冲", IdPressDec, IdPressInc, &RunSettings::pressUs, &RunSettings::pressMs, 5, 0, L"", nullptr);
         y += 14;
         sectionTitle(y, L"游戏内开关"); y += 27.4f;
         captureField(IdCapRunHotkey, 864, y, 64, hotkeyLabel(options.oneKeyRun.toggleHotkey), false, [this](const std::wstring& k) {
@@ -1694,9 +1724,9 @@ struct ClientUi::Impl : UiHost {
                     [this](const std::wstring& k) { if (k.empty()) return false; profile.jianZongSkillKey = k; changed(); return true; }, false, t.cls, 1.5f);
                 const float sy = by + 48;
                 label(sy + 16, L"延迟");
-                stepper(IdJzDec, IdJzInc, contentX, sy, 140, std::to_wstring(profile.jianZongDelayMs),
-                    [this] { profile.jianZongDelayMs = profile.jianZongDelayMs > 10 ? profile.jianZongDelayMs - 10 : 1; changed(); },
-                    [this] { profile.jianZongDelayMs = std::min(10000u, profile.jianZongDelayMs + 10); changed(); });
+                stepper(IdJzDec, IdJzInc, contentX, sy, 140, formatMs(profile.jianZongDelay()),
+                    [this] { profile.jianZongDelayUs = profile.jianZongDelay() > kUsPerClick * 10 ? profile.jianZongDelay() - kUsPerClick * 10 : 1000; changed(); },
+                    [this] { profile.jianZongDelayUs = (std::min)(profile.jianZongDelay() + kUsPerClick * 10, 10000000ULL); changed(); });
                 canvas.text(L"ms", sans(12), contentX + 152, sy + 16, t.text3);
                 return 48.f + 32.f;
             });
@@ -2583,7 +2613,7 @@ bool ClientUi::processMessage(MSG& message) {
 }
 bool ClientUi::keyEnabled(const std::wstring& key) const { return impl_->keyOn(key); }
 void ClientUi::setKeyEnabled(const std::wstring& key, bool enabled) { impl_->setKey(key, enabled); }
-void ClientUi::setTiming(unsigned downMs, unsigned upMs) { impl_->setTiming(downMs, upMs); }
+void ClientUi::setTiming(std::uint64_t downUs, std::uint64_t upUs) { impl_->setTiming(downUs, upUs); }
 void ClientUi::setRunScope(bool perProfile) { impl_->setRunScope(perProfile); }
 std::vector<std::wstring> ClientUi::runKeys() const { const auto k = impl_->currentRunKeys(); return {k.begin(), k.end()}; }
 bool ClientUi::selectProfile(const std::wstring& name) { return impl_->switchProfile(name); }
