@@ -1,8 +1,8 @@
-# DAF · DNF 连发工具
+# DNFAutoFire - 个人修改版
 
-chenyu 魔改版。面向 Windows 10/11 x64 的 DNF 辅助工具，纯 C++ / Win32 单 EXE，无需额外安装运行环境。
+基于 [FdolaLily/DNFAutoFire](https://github.com/FdolaLily/DNFAutoFire) 的个人修改版。面向 Windows 10/11 x64 的 DNF 辅助工具，纯 C++ / Win32 单 EXE，无需额外安装运行环境。
 
-[下载最新版本](https://github.com/FdolaLily/DNFAutoFire/releases/latest) · [图文操作手册](docs/操作手册.md) · [更新日志](docs/更新日志.md)
+[图文操作手册](docs/操作手册.md) · [更新日志](docs/更新日志.md) · [上游项目](https://github.com/FdolaLily/DNFAutoFire)
 
 ## 主要功能
 

@@ -822,7 +822,7 @@ struct ClientUi::Impl : UiHost {
         canvas.text(shown, f, x + w / 2, y + (h - 3) / 2 + 0.5f, c, Align::Center);
         auto applyCopy = apply;
         hit(r, id, [this, id, hotkey, apply] { beginCapture(id, hotkey, apply); },
-            [this, applyCopy] { cancelCapture(); if (applyCopy) applyCopy(L""); invalidate(); });
+            [this, applyCopy] { cancelCapture(); if (applyCopy && applyCopy(L"")) clearError(); invalidate(); });
         return w;
     }
     void led(float cx, float cy, bool on, bool bad, bool breathe, int key = 0) {
@@ -1291,7 +1291,7 @@ struct ClientUi::Impl : UiHost {
             std::wstring measured;
             if (statRunning) {
                 wchar_t rate[32]{}; swprintf_s(rate, L"%.1f", statRate / 2.0);
-                measured = L"注入 ~" + std::wstring(rate) + L" 次/秒 · 跳期 " + std::to_wstring(statSkipped)
+                measured = L"注入 ~" + std::wstring(rate) + L" 次/秒 · 跳过周期 " + std::to_wstring(statSkipped)
                     + (statHighRes ? L" · 高精度时钟" : L" · 普通时钟");
             } else {
                 measured = L"注入 — · 启动连发后显示";
@@ -1619,7 +1619,7 @@ struct ClientUi::Impl : UiHost {
                 if (k.empty()) return false;
                 auto& keys = runKeyArray();
                 for (int j = 0; j < 4; ++j) if (j != index && physical(keys[size_t(j)]) == physical(k)) { setError(IdCapRun + index, L"四个方向键不能重复"); return false; }
-                if (const wchar_t* owner = runKeyOverride(profile, k)) { setError(IdCapRun + index, std::wstring(L"已是") + owner); return false; }
+                if (const wchar_t* owner = runKeyOverride(profile, k)) { setError(IdCapRun + index, std::wstring(L"已被") + owner + L"占用"); return false; }
                 keys[size_t(index)] = k; changed(); return true;
             });
         };
@@ -1644,7 +1644,7 @@ struct ClientUi::Impl : UiHost {
         else {
             const auto keys = currentRunKeys();
             if (std::any_of(keys.begin(), keys.end(), [this](const std::wstring& k) { return runKeyOverride(profile, k) != nullptr; }))
-                canvas.text(L"方向键被连招/职业占用", sans(12), 1088, y + 52, t.combo); // That direction does not run.
+                canvas.text(L"方向键已被连招或职业占用", sans(12), 1088, y + 52, t.combo); // That direction does not run.
         }
         y += 78 + 24;
         sectionTitle(y, L"起跑时序"); y += 27.4f;
@@ -1816,7 +1816,7 @@ struct ClientUi::Impl : UiHost {
         sectionTitle(y, L"游戏内"); y += 27.4f;
         group(y, 193.5f);
         switchRow(y + .5f, L"屏蔽 Windows 键", IdWinSw, options.blockWin, true);
-        switchRow(y + 40.5f, L"提示音（独占全屏看不到提示卡时）", IdBeepSw, options.noticeBeep, true);
+        switchRow(y + 40.5f, L"开启提示音", IdBeepSw, options.noticeBeep, true);
         const auto hotkeyRow = [&](float ry, const std::wstring& name, const std::wstring& note, int id, const std::wstring& stored,
                                    std::function<bool(const std::wstring&)> apply) {
             canvas.text(name, sans(13, 500), 881, ry + 28, t.text);
@@ -1838,7 +1838,7 @@ struct ClientUi::Impl : UiHost {
         // Diagnostics: one screen to answer "why is nothing firing?" without opening logs.
         sectionTitle(y, L"诊断"); y += 27.4f;
         {
-            const int rows = 5;
+            const int rows = 6; // 5 value rows + one full-width detail line for the service.
             group(y, rows * 24.f + 10.f);
             const auto line = [&](int i, const std::wstring& name, const std::wstring& value, bool warn) {
                 const float ry = y + 8 + i * 24.f;
@@ -1848,7 +1848,7 @@ struct ClientUi::Impl : UiHost {
             };
             line(0, L"连发引擎", statRunning ? L"运行中" : L"未启动", false);
             line(1, L"计时精度", statHighRes ? L"高精度时钟" : (statRunning ? L"普通时钟（可能偏慢）" : L"—"), statRunning && !statHighRes);
-            line(2, L"累计发键 / 跳期", std::to_wstring(statEdges) + L" / " + std::to_wstring(statSkipped), statSkipped > 0);
+            line(2, L"累计发键 / 跳过周期", std::to_wstring(statEdges) + L" / " + std::to_wstring(statSkipped), statSkipped > 0);
             {
                 const int keys = int(keyCount(profile));
                 const auto power = parseHotkey(options.powerHotkey);
@@ -1862,35 +1862,38 @@ struct ClientUi::Impl : UiHost {
             }
             {
                 const auto svc = servicePanel.summary();
-                line(4, L"后台服务", svc.state + L" · " + svc.detail, false);
+                line(4, L"后台服务", svc.state, false);
+                canvas.text(svc.detail, sans(12), 881, y + 8 + 5 * 24.f + 8, t.text3, Align::Left, 300.f);
             }
             y += rows * 24.f + 10.f;
             // Manual engine restart: rebuilds the schedule and keyboard hook from
             // the saved config without leaving the running state.
-            canvas.text(L"引擎行为异常时，可按当前配置整体重建（不中断连发状态）", sans(12), 881, y + 10, t.text3);
-            link(IdRestart, 1180, y + 10, L"重启引擎", [this] {
+            canvas.text(L"异常时重建，不中断连发", sans(12), 881, y + 10, t.text3);
+            link(IdRestart, 1239, y + 10, L"重启引擎", [this] {
                 flush();
                 const bool ok = restartEngine();
-                showMessage(ok ? L"引擎已按当前配置重建" : L"引擎重启失败，请查看底部错误信息", !ok);
+                if (ok) showMessage(L"引擎已按当前配置重建", false);
+                else if (message.empty()) showMessage(L"引擎重启失败，请检查设置与配置文件。", true);
                 invalidate();
-            }, false);
+            });
             y += 24 + 24;
         }
+
         const auto about = box(864, y, 392, 65);
         // Config backup: whole-file export / import of config.json.
         sectionTitle(y, L"配置备份"); y += 27.4f;
         group(y, 45);
-        canvas.text(L"导出 / 导入完整配置（含全部方案）", sans(12.5f), 881, y + 16, t.text2);
-        link(IdCfgImport, 1132, y + 16, L"导入…", [this] { importConfig(); }, false);
-        link(IdCfgExport, 1211, y + 16, L"导出…", [this] { exportConfig(); }, false);
+        canvas.text(L"导出 / 导入完整配置", sans(12.5f), 881, y + 16, t.text2, Align::Left, 270.f);
+        link(IdCfgImport, 1162, y + 16, L"导入…", [this] { importConfig(); });
+        link(IdCfgExport, 1239, y + 16, L"导出…", [this] { exportConfig(); });
         y += 45 + 24;
         canvas.fillRound(about, 12, t.surface2);
         const auto keyIcon = box(880, y + 17.5f, 30, 30);
         canvas.keyShape(keyIcon, 8, t.capTop, t.capSide, 3); canvas.ring(keyIcon, 8, t.line2, 1);
         canvas.glow(902.5f, y + 25, 2.5f, 8, t.ledGlow); canvas.fillCircle(902.5f, y + 25, 2.5f, t.led);
         const float tx = 922;
-        canvas.text(L"DAF 连发工具", sans(12, 500), tx, y + 23.7f, t.text);
-        canvas.text(kFullVersion, mono(12, 400), tx + canvas.textWidth(L"DAF 连发工具", sans(12, 500)) + 4, y + 23.7f, t.text3);
+        canvas.text(L"DNFAutoFire - 个人修改版", sans(12, 500), tx, y + 23.7f, t.text);
+        canvas.text(kFullVersion, mono(12, 400), tx + canvas.textWidth(L"DNFAutoFire - 个人修改版", sans(12, 500)) + 4, y + 23.7f, t.text3);
         canvas.text(L"仅在 DNF 窗口前台生效 · 关闭窗口后在托盘继续运行", sans(12), tx, y + 43.1f, t.text2);
         return y + 65;
     }
@@ -2264,7 +2267,7 @@ struct ClientUi::Impl : UiHost {
             if (wParam == VK_ESCAPE || wParam == VK_MENU || wParam == VK_F10) hideTrayMenu();
             else if (wParam == VK_UP) { trayHover = trayHover <= 0 ? kTrayCount - 1 : trayHover - 1; invalidateTray(); }
             else if (wParam == VK_DOWN) { trayHover = trayHover >= kTrayCount - 1 ? 0 : trayHover + 1; invalidateTray(); }
-            else if (wParam == VK_RETURN || wParam == VK_SPACE) runTray(trayHover);
+            else if (wParam == VK_RETURN || wParam == VK_SPACE) runTray(trayHover < 0 ? 0 : trayHover);
             return 0;
         case WM_CLOSE: hideTrayMenu(); return 0;
         default: break;
@@ -2339,17 +2342,18 @@ struct ClientUi::Impl : UiHost {
         const int x = std::max<int>(area.left, area.right - margin - w), y = std::max<int>(area.top, area.bottom - margin - h);
         SetWindowPos(noticeWnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_NOOWNERZORDER);
         noticeCanvas.resize(UINT(w), UINT(h));
+        const bool wasShown = noticeShown;
         noticeShown = true;
         if (!IsWindowVisible(noticeWnd)) {
             startFade(noticeWnd, AnimNoticeFade);
             ShowWindow(noticeWnd, SW_SHOWNOACTIVATE);
         } else ensureAuxFrames(); // Already up (or fading out): stay, with the new text.
         InvalidateRect(noticeWnd, nullptr, FALSE);
-        if (main) SetTimer(main, kNoticeTimer, kNoticeMs, nullptr); // Each toggle restarts the countdown.
+        // Keep the 2.2s countdown from the first notice: rapid toggles must not make the card permanent.
+        if (main && !wasShown) SetTimer(main, kNoticeTimer, kNoticeMs, nullptr);
         // Exclusive fullscreen draws over every topmost window, so back the card with the
         // tray balloon (and the opt-in beep) instead of leaving the player without feedback.
         if (covered) announce(title, detail);
-        else if (options.noticeBeep) MessageBeep(MB_OK);
     }
     void hideNotice() {
         if (main) KillTimer(main, kNoticeTimer);
