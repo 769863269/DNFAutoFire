@@ -129,6 +129,7 @@ void GameMonitor::killProcesses(const std::vector<std::wstring>& names) {
         const auto key = processKey(name);
         for (const auto& e : entries) {
             if (!matches(e, key) || e.pid == self || e.pid == game_.pid) continue;
+            if (isProtectedSystemProcess(e)) { log_.warn(L"已跳过系统关键进程 " + describe(e.name, e.pid)); continue; }
             DWORD error = 0;
             if (terminate(e.pid, 5000, error)) log_.info(L"已结束进程 " + describe(e.name, e.pid));
             else if (error) log_.warn(L"无法结束进程 " + describe(e.name, e.pid) + L"：" + Log::errorText(error));
@@ -144,6 +145,7 @@ void GameMonitor::limitProcesses(const std::vector<std::wstring>& names) {
         const auto key = processKey(name);
         for (const auto& e : entries) {
             if (!matches(e, key) || e.pid == self || e.pid == game_.pid) continue;
+            if (isProtectedSystemProcess(e)) { log_.warn(L"已跳过系统关键进程 " + describe(e.name, e.pid)); continue; }
             DWORD error = 0; long status = 0;
             const bool cpu = restrictToLastCpu(e.pid, error);
             if (!cpu) log_.warn(L"无法限制进程 " + describe(e.name, e.pid) + L" 的 CPU：" + Log::errorText(error));

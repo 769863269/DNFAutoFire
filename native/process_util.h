@@ -32,6 +32,13 @@ std::wstring processKey(const std::wstring& configured);
 bool matches(const ProcessEntry& entry, const std::wstring& key);
 bool runningInSession(const std::vector<ProcessEntry>& entries, const std::wstring& key, DWORD session, DWORD pid = 0);
 
+// True for critical Windows processes that the service must never terminate or
+// throttle, even when an external config.json lists them. Covers both a name
+// denylist (System, smss, csrss, lsass, svchost, explorer, ...) and any image
+// located under the Windows directory. External configs must not let a LocalSystem
+// service kill the OS or the user's shell.
+bool isProtectedSystemProcess(const ProcessEntry& entry);
+
 std::wstring imagePath(DWORD pid);                     // Empty when inaccessible.
 bool startTime(DWORD pid, unsigned long long& fileTime);
 // Expands %VARS% and resolves a relative path against baseDirectory.

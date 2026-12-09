@@ -9,10 +9,13 @@ $sample = Join-Path $testDir 'sample.txt'
 [IO.File]::WriteAllText($sample, 'release security test fixture; not executable')
 $hash = (Get-FileHash -LiteralPath $sample -Algorithm SHA256).Hash
 $policy = Join-Path $testDir 'policy.json'
+# Empty evidence file keeps fixtures independent of the recorded vendor logs.
+$evidence = Join-Path $testDir 'evidence.json'
+'[]' | Set-Content -LiteralPath $evidence -Encoding UTF8
 
 function Assert-Rejected([string]$Expected) {
     try {
-        & $check -Source $sample -PolicyFile $policy | Out-Null
+        & $check -Source $sample -PolicyFile $policy -EvidenceFile $evidence | Out-Null
     } catch {
         if ($_.Exception.Message -notlike $Expected) { throw }
         return
@@ -28,8 +31,15 @@ Assert-Rejected 'Release blocked:*'
 Write-Output 'PASS: known detected artifact is rejected'
 
 [IO.File]::WriteAllText($sample, 'different fixture; not executable')
-& $check -Source $sample -PolicyFile $policy | Out-Null
+& $check -Source $sample -PolicyFile $policy -EvidenceFile $evidence | Out-Null
 Write-Output 'PASS: different artifact is not attributed to the old detection'
+
+# An unlisted detected hash in the evidence file is a policy failure.
+@(@{ event = 'detection'; fileName = 'unlisted.exe'; sha256 = 'F'.PadRight(64, '0') }) |
+    ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $evidence -Encoding UTF8
+Assert-Rejected 'Release policy incomplete:*'
+Write-Output 'PASS: unlisted vendor evidence detection is rejected'
+'[]' | Set-Content -LiteralPath $evidence -Encoding UTF8
 
 '{"schemaVersion":1,"blockedArtifacts":[{"sha256":"bad"}]}' | Set-Content -LiteralPath $policy -Encoding UTF8
 Assert-Rejected 'Invalid SHA256*'

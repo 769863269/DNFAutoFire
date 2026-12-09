@@ -56,6 +56,30 @@ bool runningInSession(const std::vector<ProcessEntry>& entries, const std::wstri
     return false;
 }
 
+bool isProtectedSystemProcess(const ProcessEntry& entry) {
+    static const std::wstring denied[] = {
+        L"system", L"system idle process", L"registry", L"smss", L"csrss", L"wininit", L"winlogon",
+        L"services", L"lsass", L"lsaiso", L"svchost", L"fontdrvhost", L"dwm", L"sihost", L"audiodg",
+        L"explorer", L"taskmgr", L"conhost", L"ctfmon", L"searchhost", L"searchindexer", L"shellexperiencehost",
+        L"startmenuexperiencehost", L"lockapp", L"logonui", L"userinit", L"winlogon", L"lsm", L"memorycompression",
+        L"secure system", L"wudfhost", L"msmpeng", L"msmpsvc", L"nissrv", L"securityhealthservice",
+    };
+    const auto key = processKey(entry.name);
+    if (key.empty()) return false;
+    for (const auto& name : denied) if (key == name) return true;
+    // Any image under the Windows directory is part of the OS (or was placed
+    // there by an administrator); never let a config-driven kill/limit touch it.
+    const auto path = imagePath(entry.pid);
+    if (path.empty()) return false;
+    wchar_t windowsDir[MAX_PATH]{};
+    const UINT length = GetWindowsDirectoryW(windowsDir, MAX_PATH);
+    if (!length || length >= MAX_PATH) return false;
+    const auto prefix = lower(std::wstring(windowsDir));
+    const auto lowerPath = lower(path);
+    return lowerPath.size() > prefix.size() && lowerPath.compare(0, prefix.size(), prefix) == 0 &&
+        lowerPath[prefix.size()] == L'\\';
+}
+
 std::wstring imagePath(DWORD pid) {
     Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
     if (!process) return L"";

@@ -53,6 +53,16 @@ int wmain(int argc, wchar_t** argv) {
         ProcessEntry entry; entry.name = L"SGuard64.exe";
         check(matches(entry, processKey(L"sguard64")) && !matches(entry, processKey(L"SGuard")) && !matches(entry, L""), "name matching");
 
+        // System-critical processes are protected even when an external config lists them.
+        ProcessEntry critical; critical.pid = GetCurrentProcessId(); critical.name = L"svchost.exe";
+        check(isProtectedSystemProcess(critical), "system process name is protected");
+        critical.name = L"explorer.EXE";
+        check(isProtectedSystemProcess(critical), "case-insensitive system process protection");
+        critical.name = L"DNF.exe";
+        check(!isProtectedSystemProcess(critical), "game process is not protected");
+        ProcessEntry selfEntry; selfEntry.pid = GetCurrentProcessId(); selfEntry.name = fs::modulePath();
+        check(isProtectedSystemProcess(selfEntry) == false, "test executable outside Windows directory is not protected");
+
         const std::wstring base = L"C:\\Tools\\DAF";
         check(resolvePath(L"DNFAutoFire.exe", base) == L"C:\\Tools\\DAF\\DNFAutoFire.exe", "relative to service directory");
         check(resolvePath(L"Tools\\..\\x.exe", base) == L"C:\\Tools\\DAF\\x.exe", "relative path normalised");
@@ -124,7 +134,8 @@ int wmain(int argc, wchar_t** argv) {
             ServiceOptions options;
             options.gameProcess = L"DafFakeGame.exe"; options.pollSeconds = 1; options.actionDelaySeconds = 0;
             options.autoStart.clear(); options.limit.clear();
-            options.kill = {L"DafFakeLoader"}; options.autoStop = {L"DafCompanion.exe"};
+            options.kill = {L"DafFakeLoader", L"svchost.exe", L"explorer.exe"};
+            options.autoStop = {L"DafCompanion.exe"};
             options.aboveNormalPriority = true;
             HANDLE stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
             Log log((dir / L"logs" / L"lifecycle.log").wstring());

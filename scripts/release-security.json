@@ -9,6 +9,33 @@
       "detection": "HEUR:TrojanSpy/GameSpy.d",
       "detectedAt": "2026-09-24T21:13:51+08:00",
       "evidence": "docs/security/HUORONG-20260924.md"
+    },
+    {
+      "sha256": "A125AE4133A8300FFB18F5B8B12103D1B23ECF590E9054A40F45CDFF958CBB95",
+      "version": "0.1.4.1",
+      "status": "pending-vendor-review",
+      "vendor": "Huorong 6.0.12.1",
+      "detection": "HEUR:TrojanSpy/GameSpy.d",
+      "detectedAt": "2026-09-24T20:12:10+08:00",
+      "evidence": "docs/security/evidence/vendor-evidence.json"
+    },
+    {
+      "sha256": "9896C3FA2E73E38253E629E5183E3D9E45DFCF0807ED4BFC887CA6CA944328F0",
+      "version": "0.1.4.1",
+      "status": "pending-vendor-review",
+      "vendor": "Huorong 6.0.12.1",
+      "detection": "HEUR:TrojanSpy/GameSpy.d",
+      "detectedAt": "2026-09-24T20:13:27+08:00",
+      "evidence": "docs/security/evidence/vendor-evidence.json"
+    },
+    {
+      "sha256": "08A6A41280DEAEBF862351F7C4307DD7AF82F19717F90D601E35CE0808C0A063",
+      "version": "0.1.4.2",
+      "status": "pending-vendor-review",
+      "vendor": "Huorong 6.0.12.1",
+      "detection": "HEUR:TrojanSpy/GameSpy.d",
+      "detectedAt": "2026-09-24T21:49:52+08:00",
+      "evidence": "docs/security/evidence/huorong-candidate-build.json"
     }
   ]
 }
