@@ -429,43 +429,47 @@ float ServicePanel::paintGame(UiHost& host, float y) {
     auto& c = host.uiCanvas();
     const auto& t = host.uiTheme();
     host.uiSection(y, L"游戏检测"); y += 27.4f;
-    c.insetRing(box(864, y, 392, 132), 12, t.line, 1);
     const bool editable = !busy_;
-    const auto label = [&](float ry, const wchar_t* text) { c.text(text, sans(13, 500), 881, ry + 22, editable ? t.text : t.text3); };
+    // Each row needs a title + control line plus a full-width explanation below it;
+    // 44px rows let the note collide with the next divider and clip the last row.
+    const float rowH = 56.f;
+    const float h = rowH * 3;
+    c.insetRing(box(864, y, 392, h), 12, t.line, 1);
+    const auto label = [&](float ry, const wchar_t* text) { c.text(text, sans(13, 500), 881, ry + 24, editable ? t.text : t.text3); };
     // Field explanations for the three settings whose meaning is not obvious
     // (b7 review: key constraints like "kills the target only, never the tree"
     // should be readable on the panel, not only in the docs).
-    const auto note = [&](float ry, const wchar_t* text) { c.text(text, sans(10.5f), 881, ry + 40, t.text3); };
+    const auto note = [&](float ry, const wchar_t* text) { c.text(text, sans(10.5f), 881, ry + 50, t.text3, Align::Left, 358); };
     label(y, L"游戏进程");
     note(y, L"从运行中的 DNF 自动识别，也可手动输入");
     {
         // A select-style field: opens the running-process picker (typing a name is still possible there).
-        const auto r = box(1239 - 150, y + 6, 150, 32);
+        const auto r = box(1239 - 150, y + 8, 150, 32);
         const bool hot = host.uiHovered(IdGame);
         const bool active = hot && editable;
         c.fillRound(r, 8, active ? t.surface2 : t.surface); c.insetRing(r, 8, active ? t.text3 : t.line2, 1);
-        c.text(options_.gameProcess, mono(12.5f), r.left + 10, y + 22, editable ? t.text : t.text3, Align::Left, 150 - 40);
-        c.icon(Icon::ChevronDown, r.right - 25, y + 14.5f, 15, hot ? t.text : t.text3);
+        c.text(options_.gameProcess, mono(12.5f), r.left + 10, y + 24, editable ? t.text : t.text3, Align::Left, 150 - 40);
+        c.icon(Icon::ChevronDown, r.right - 25, y + 16.5f, 15, hot ? t.text : t.text3);
         if (editable) host.uiHit(r, IdGame, [this, &host, r] { openProcessPicker(host, GameProcess, r.top, r.bottom); });
     }
-    c.fill(box(865, y + 43.5f, 390, 1), t.line);
-    const auto unit = [&](float ry) { c.text(L"秒", sans(12), 1224, ry + 22, t.text3); };
-    label(y + 44, L"检测间隔");
-    note(y + 44, L"服务检查游戏是否在运行的频率 · 1–60 秒");
-    if (editable) host.uiStepper(IdPollDec, IdPollInc, 1074, y + 50, 140, std::to_wstring(options_.pollSeconds),
+    const auto unit = [&](float ry) { c.text(L"秒", sans(12), 1224, ry + 24, t.text3); };
+    c.fill(box(865, y + rowH, 390, 1), t.line);
+    label(y + rowH, L"检测间隔");
+    note(y + rowH, L"服务检查游戏是否在运行的频率 · 1–60 秒");
+    if (editable) host.uiStepper(IdPollDec, IdPollInc, 1074, y + rowH + 8, 140, std::to_wstring(options_.pollSeconds),
         [this, &host] { if (options_.pollSeconds > kMinPollSeconds) { --options_.pollSeconds; changed(host); } },
         [this, &host] { if (options_.pollSeconds < kMaxPollSeconds) { ++options_.pollSeconds; changed(host); } });
-    else c.text(std::to_wstring(options_.pollSeconds), sans(12.5f), 1144, y + 64, t.text3, Align::Center);
-    unit(y + 44);
-    c.fill(box(865, y + 87.5f, 390, 1), t.line);
-    label(y + 88, L"启动后延迟处理");
-    note(y + 88, L"游戏启动后等待该时长再开始限制 · 0–3600 秒");
-    if (editable) host.uiStepper(IdDelayDec, IdDelayInc, 1074, y + 94, 140, std::to_wstring(options_.actionDelaySeconds),
+    else c.text(std::to_wstring(options_.pollSeconds), sans(12.5f), 1144, y + rowH + 24, t.text3, Align::Center);
+    unit(y + rowH);
+    c.fill(box(865, y + rowH * 2, 390, 1), t.line);
+    label(y + rowH * 2, L"启动后延迟处理");
+    note(y + rowH * 2, L"游戏启动后等待该时长再开始限制 · 0–3600 秒");
+    if (editable) host.uiStepper(IdDelayDec, IdDelayInc, 1074, y + rowH * 2 + 8, 140, std::to_wstring(options_.actionDelaySeconds),
         [this, &host] { options_.actionDelaySeconds = options_.actionDelaySeconds >= 10 ? options_.actionDelaySeconds - 10 : 0; changed(host); },
         [this, &host] { options_.actionDelaySeconds = std::min(kMaxActionDelaySeconds, options_.actionDelaySeconds + 10); changed(host); });
-    else c.text(std::to_wstring(options_.actionDelaySeconds), sans(12.5f), 1144, y + 108, t.text3, Align::Center);
-    unit(y + 88);
-    return y + 132;
+    else c.text(std::to_wstring(options_.actionDelaySeconds), sans(12.5f), 1144, y + rowH * 2 + 24, t.text3, Align::Center);
+    unit(y + rowH * 2);
+    return y + h;
 }
 
 float ServicePanel::paintOptimize(UiHost& host, float y) {
