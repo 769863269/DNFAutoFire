@@ -9,6 +9,7 @@
 #include "../native/client_ui.h"
 #include "../native/client_ui_picker.h"
 #include "../native/client_ui_service.h"
+#include "../native/ui_motion.h"
 
 using namespace dafclient;
 namespace {
@@ -227,6 +228,22 @@ int main() {
         }
     }
     std::filesystem::remove(path);
+    // Keycap LED fade must keep the board cache invalid until it settles;
+    // otherwise a mid-fade bitmap is reused and the LED never lights up.
+    {
+        Motion motion;
+        expect(!motion.anyTravelling(),"motion: first frame starts settled");
+        expect(motion.value(201000,1.f,220.f)==1.f,"motion: first value for a new key jumps to target");
+        expect(!motion.anyTravelling(),"motion: no tween after first-value jump");
+        motion.jump(201000,0.f);
+        const float mid=motion.value(201000,1.f,220.f);
+        expect(mid>=0.f&&mid<1.f,"motion: LED starts partially lit");
+        expect(motion.anyTravelling()&&motion.pending(),"motion: LED tween keeps repainting and invalidates board cache");
+        Sleep(260);
+        motion.beginFrame(); // A new frame clears pending_ before properties are evaluated.
+        expect(motion.value(201000,1.f,220.f)==1.f,"motion: LED reaches full brightness");
+        expect(!motion.anyTravelling()&&!motion.pending(),"motion: board cache becomes valid again after settle");
+    }
     std::cout << "Native UI: " << checks << " checks, " << failures << " failures\n";
     return failures?1:0;
 }

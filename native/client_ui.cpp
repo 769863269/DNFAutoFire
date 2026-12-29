@@ -876,10 +876,11 @@ struct ClientUi::Impl : UiHost {
         hits.clear();
         motion.beginFrame();
         if (!canvas.begin(t.bg)) return;
-        // The keyboard cache is only valid while no keycap press/hover motion is
-        // still travelling; a moving cap must repaint until it settles. Computed
-        // before paintKeyboard() so this frame already knows whether it can blit.
-        boardStatic = !(motion.travelling(AnimPress) || motion.travelling(AnimHover));
+        // The keyboard cache is only valid while no motion is still travelling —
+        // keycap press/hover, LED fade-in/out, or any other transition. Caching a
+        // mid-fade frame would freeze the LED until an unrelated repaint occurs.
+        // Computed before paintKeyboard() so this frame already knows whether to blit.
+        boardStatic = !motion.anyTravelling();
         paintHeader(); paintProfiles(); paintKeyboard(); paintCards(); paintFooter();
         // Popovers fade in with a slight drop and fade out without taking clicks.
         const auto popover = [&](int key, bool open, void (Impl::*paintFn)()) {
@@ -1214,6 +1215,9 @@ struct ClientUi::Impl : UiHost {
             // registered separately — otherwise the board loses its clicks.
             for (size_t i = 0; i < keys.size(); ++i) registerKeycapHit(keys[i], bx, by, IdKey + int(i));
         } else {
+            // A frame painted mid-transition must not remain in the bitmap cache:
+            // the first settled frame rebuilds it with the final LED brightness.
+            canvas.dropCache();
             paintBoard(keys, bx, by, breathe);
             paintIndicatorStrip(bx, by);
         }

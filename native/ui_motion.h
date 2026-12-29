@@ -46,6 +46,11 @@ public:
         const auto found = tweens_.find(key);
         return found != tweens_.end() && !(found->second.current == found->second.to);
     }
+    // Whether any property is still travelling toward its target.
+    bool anyTravelling() const {
+        for (const auto& item : tweens_) if (!(item.second.current == item.second.to)) return true;
+        return false;
+    }
     static bool systemEnabled() {
         BOOL on = TRUE;
         return !SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &on, 0) || on;
