@@ -109,13 +109,26 @@ bool showRunningInstance() {
     return false;
 }
 HANDLE acquireInstance() {
-    HANDLE handle = CreateMutexExW(nullptr, kMutex, 0, SYNCHRONIZE);
+    SECURITY_ATTRIBUTES security{};
+    const bool secured = fs::sharedSecurity(security, true);
+    HANDLE handle = CreateMutexExW(secured ? &security : nullptr, kMutex, 0, WRITE_DAC | SYNCHRONIZE);
+    fs::freeSharedSecurity(security);
     const DWORD error = GetLastError();
-    if ((handle && error == ERROR_ALREADY_EXISTS) || (!handle && error == ERROR_ACCESS_DENIED)) {
-        if (handle) CloseHandle(handle);
+    if (handle && error == ERROR_ALREADY_EXISTS) {
+        // Repair a weak DACL left by a pre-existing object before reporting "running".
+        fs::enforceSharedAcl(handle, true);
+        CloseHandle(handle);
         return nullptr;
     }
+    if (!handle && error == ERROR_ACCESS_DENIED) return nullptr;
     if (!handle) throw std::runtime_error("Cannot create singleton mutex");
+    // Custom DACLs from SECURITY_ATTRIBUTES only apply when the object is created;
+    // enforce it on pre-existing objects too so a low-privilege squatter cannot
+    // keep SYSTEM or the elevated client out of the shared namespace.
+    if (!fs::enforceSharedAcl(handle, true)) {
+        CloseHandle(handle);
+        throw std::runtime_error("Singleton mutex DACL is unsafe（程序互斥锁权限异常，无法确认实例状态）");
+    }
     return handle; // The OS closes this only when the entire client process exits.
 }
 void startupShortcut(bool enabled) {
@@ -153,6 +166,7 @@ public:
         quit_ = CreateEventW(secured ? &security : nullptr, TRUE, FALSE, kClientQuitEvent);
         fs::freeSharedSecurity(security);
         if (!quit_) return false;
+        if (!fs::enforceSharedAcl(quit_, false)) { CloseHandle(quit_); quit_ = nullptr; return false; }
         ResetEvent(quit_); // Never act on a request meant for a previous instance.
         done_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         window_ = window;
@@ -292,8 +306,17 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             return code;
         }
         if (updated && waitPid) {
+            DWORD pidSession = 0, mySession = 0;
+            // Only wait for a process in this session, so a bogus --updated PID
+            // cannot stall startup on an unrelated long-lived system process.
+            if (!ProcessIdToSessionId(waitPid, &pidSession) ||
+                !ProcessIdToSessionId(GetCurrentProcessId(), &mySession) ||
+                pidSession != mySession)
+                waitPid = 0;
+        }
+        if (updated && waitPid) {
             // The previous client (which started this update) still holds the single-instance lock.
-            if (HANDLE previous = OpenProcess(SYNCHRONIZE, FALSE, waitPid)) { WaitForSingleObject(previous, 30000); CloseHandle(previous); }
+            if (HANDLE previous = OpenProcess(SYNCHRONIZE, FALSE, waitPid)) { WaitForSingleObject(previous, 10000); CloseHandle(previous); }
         }
         if (!updated) {
             int code = 0;

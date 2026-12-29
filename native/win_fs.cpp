@@ -1,6 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <aclapi.h>
 #include <sddl.h>
 #include "win_fs.h"
 #include <algorithm>
@@ -123,6 +124,17 @@ void freeSharedSecurity(SECURITY_ATTRIBUTES& attributes) {
     if (attributes.lpSecurityDescriptor) LocalFree(attributes.lpSecurityDescriptor);
     attributes.lpSecurityDescriptor = nullptr;
 }
+bool enforceSharedAcl(HANDLE handle, bool allowUsersSync) {
+    if (!handle) return false;
+    SECURITY_ATTRIBUTES attributes{};
+    if (!sharedSecurity(attributes, allowUsersSync)) return false;
+    PACL dacl = nullptr; BOOL present = FALSE, def = FALSE;
+    const bool ok = GetSecurityDescriptorDacl(attributes.lpSecurityDescriptor, &present, &dacl, &def) && present && dacl &&
+        SetSecurityInfo(handle, SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            nullptr, nullptr, dacl, nullptr) == ERROR_SUCCESS;
+    freeSharedSecurity(attributes);
+    return ok;
+}
 
 ConfigLock::ConfigLock() {
     SECURITY_ATTRIBUTES security{};
@@ -130,9 +142,10 @@ ConfigLock::ConfigLock() {
     // No Local\ fallback: it is per-session, so the service and the client would
     // each get their own mutex and the cross-process merge guarantee disappears.
     usable_ = secured;
-    mutex_ = CreateMutexExW(secured ? &security : nullptr, (std::wstring(L"Global\\") + kConfigLock).c_str(), 0, SYNCHRONIZE);
+    mutex_ = CreateMutexExW(secured ? &security : nullptr, (std::wstring(L"Global\\") + kConfigLock).c_str(), 0, WRITE_DAC | SYNCHRONIZE);
     freeSharedSecurity(security);
     if (!mutex_) return;
+    if (!enforceSharedAcl(mutex_, true)) { CloseHandle(mutex_); mutex_ = nullptr; return; }
     const DWORD wait = WaitForSingleObject(mutex_, 10000);
     owned_ = wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED;
 }

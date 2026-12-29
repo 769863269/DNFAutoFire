@@ -34,6 +34,8 @@ bool samePath(const std::wstring& a, const std::wstring& b); // Case-insensitive
 // Machine-wide lock serialising config.json writers (client, service, migration).
 // A global-namespace failure is fatal for callers that mutate: a session-local
 // fallback would give the service (session 0) and the client different mutexes.
+// The DACL is enforced both at creation and immediately afterwards, because
+// Windows applies a custom SECURITY_ATTRIBUTES DACL only when the object is new.
 class ConfigLock {
 public:
     ConfigLock();
@@ -52,5 +54,9 @@ private:
 // SYNCHRONIZE, so the LocalSystem service and the elevated client share objects.
 bool sharedSecurity(SECURITY_ATTRIBUTES& attributes, bool allowUsersSync = true);
 void freeSharedSecurity(SECURITY_ATTRIBUTES& attributes);
+// Re-applies the same shared DACL to an already created Global\ kernel object.
+// Requires WRITE_DAC on the handle; fails closed if the object's DACL cannot be
+// enforced (e.g. a pre-existing object created by another principal).
+bool enforceSharedAcl(HANDLE handle, bool allowUsersSync = true);
 
 } // namespace dafclient::fs

@@ -525,7 +525,7 @@ bool parseUpdated(int argc, wchar_t** argv, Version& from, DWORD& waitPid) {
     from = parseVersion(argv[2]);
     wchar_t* end = nullptr;
     const unsigned long pid = wcstoul(argv[3], &end, 10);
-    if (!end || *end) return false;
+    if (!end || *end || pid == 0 || pid > MAXDWORD) return false;
     waitPid = DWORD(pid);
     return true;
 }

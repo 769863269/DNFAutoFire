@@ -1,6 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <sddl.h>
 #include "service_control.h"
 #include "app_ids.h"
 #include "win_fs.h"
@@ -30,6 +31,18 @@ std::wstring errorText(DWORD code) {
     return text.empty() ? L"错误码 " + std::to_wstring(code) : text + L"（" + std::to_wstring(code) + L"）";
 }
 Result fail(DWORD code, const std::wstring& what) { return {false, code ? what + L"：" + errorText(code) : what}; }
+bool hardenServiceAcl(SC_HANDLE service) {
+    // SYSTEM and Administrators keep full control; Authenticated Users may only
+    // query the service. A protected DACL stops loosened system/sandbox defaults
+    // from letting a normal user repoint the LocalSystem service's ImagePath.
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    const wchar_t* sddl = L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;CCLCSWLOCRRC;;;AU)";
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &descriptor, nullptr)) return false;
+    const bool ok = SetServiceObjectSecurity(service,
+        DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, descriptor) != FALSE;
+    LocalFree(descriptor);
+    return ok;
+}
 bool currentStatus(SC_HANDLE service, SERVICE_STATUS_PROCESS& status) {
     DWORD needed = 0;
     return QueryServiceStatusEx(service, SC_STATUS_PROCESS_INFO, reinterpret_cast<BYTE*>(&status), sizeof(status), &needed) != FALSE;
@@ -193,6 +206,7 @@ Result install(const std::wstring& executable) {
     SC_ACTION actions[3] = {{SC_ACTION_RESTART, 5000}, {SC_ACTION_RESTART, 30000}, {SC_ACTION_NONE, 0}};
     SERVICE_FAILURE_ACTIONSW failure{}; failure.dwResetPeriod = 86400; failure.cActions = 3; failure.lpsaActions = actions;
     ChangeServiceConfig2W(service.h, SERVICE_CONFIG_FAILURE_ACTIONS, &failure);
+    if (!hardenServiceAcl(service.h)) return fail(GetLastError(), L"服务权限加固失败");
     const auto started = startAndWait(service.h);
     if (!started.ok) return {false, L"服务已安装，但" + started.message};
     return {true, L"服务已安装并启动，开机后自动运行"};
@@ -200,13 +214,14 @@ Result install(const std::wstring& executable) {
 
 bool refreshLabels() {
     ScHandle scm = manager(SC_MANAGER_CONNECT);
-    ScHandle service(scm ? OpenServiceW(scm.h, kServiceName, SERVICE_CHANGE_CONFIG) : nullptr);
+    ScHandle service(scm ? OpenServiceW(scm.h, kServiceName, SERVICE_CHANGE_CONFIG | WRITE_DAC) : nullptr);
     if (!service) return false;
     wchar_t description[512]; wcscpy_s(description, kServiceDescription);
     SERVICE_DESCRIPTIONW text{description};
     const bool named = ChangeServiceConfigW(service.h, SERVICE_NO_CHANGE, SERVICE_NO_CHANGE, SERVICE_NO_CHANGE,
         nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kServiceDisplayName) != FALSE;
-    return ChangeServiceConfig2W(service.h, SERVICE_CONFIG_DESCRIPTION, &text) != FALSE && named;
+    return ChangeServiceConfig2W(service.h, SERVICE_CONFIG_DESCRIPTION, &text) != FALSE && named &&
+        hardenServiceAcl(service.h);
 }
 
 Result start() {
