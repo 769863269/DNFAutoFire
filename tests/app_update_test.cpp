@@ -37,13 +37,27 @@ struct Child {
     }
     ~Child() {
         if (alive()) { TerminateProcess(info.hProcess, 0); WaitForSingleObject(info.hProcess, 5000); }
+        if (alive()) std::cerr << "WARN: child process " << info.dwProcessId << " survived TerminateProcess\n";
         CloseHandle(info.hThread); CloseHandle(info.hProcess);
     }
 };
 void copy(const std::wstring& from, const std::wstring& to, const char* extra = nullptr) {
-    if (!CopyFileW(from.c_str(), to.c_str(), FALSE)) throw std::runtime_error("cannot copy test executable");
+    DWORD err = 0;
+    for (int attempt = 0; ; ++attempt) {
+        if (CopyFileW(from.c_str(), to.c_str(), FALSE)) break;
+        err = GetLastError();
+        if (attempt >= 19 || (err != ERROR_SHARING_VIOLATION && err != ERROR_LOCK_VIOLATION && err != ERROR_ACCESS_DENIED))
+            throw std::runtime_error("cannot copy test executable from " + std::string(from.begin(), from.end()) +
+                " to " + std::string(to.begin(), to.end()) + " win32=" + std::to_string(err));
+        Sleep(100);
+    }
     // Trailing bytes change the content but not the PE image or its version resource.
-    if (extra) { std::ofstream out(sfs::path(to), std::ios::binary | std::ios::app); out << extra; }
+    if (extra) {
+        std::ofstream out(sfs::path(to), std::ios::binary | std::ios::app);
+        out << extra;
+        out.flush();
+        if (!out) throw std::runtime_error("cannot append test marker to copied executable");
+    }
 }
 // Win32 directly: the C++ stream may narrow non-ASCII file names (服务管理.bat).
 void writeText(const std::wstring& path, const char* text) {
@@ -73,8 +87,16 @@ int wmain(int argc, wchar_t** argv) {
     // Child roles. A copy started by replace() as "<exe> --updated <version> <pid>" records its arguments.
     if (argc > 1 && std::wstring(argv[1]) == L"--child-sleep") { Sleep(60000); return 0; }
     if (argc == 4 && std::wstring(argv[1]) == kUpdatedArgument) {
-        std::wofstream out(sfs::path(fs::join(fs::directoryOf(fs::modulePath()), L"launched.txt")));
-        out << argv[2] << L" " << argv[3];
+        std::string line;
+        const wchar_t* partsText[] = {argv[2], L" ", argv[3], L""};
+        for (const wchar_t* part : partsText) while (*part) line.push_back(char(*part++));
+        const auto marker = fs::join(fs::directoryOf(fs::modulePath()), L"launched.txt");
+        HANDLE file = CreateFileW(marker.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE) return 4;
+        DWORD written = 0;
+        const bool ok = WriteFile(file, line.data(), DWORD(line.size()), &written, nullptr) != FALSE && written == line.size();
+        CloseHandle(file);
+        return ok ? 0 : 5;
         return 0;
     }
     if (argc == 3 && std::wstring(argv[1]) == L"--self-replace") {
@@ -84,7 +106,11 @@ int wmain(int argc, wchar_t** argv) {
         return outcome.ok && outcome.changed ? 0 : 3;
     }
 
-    const auto dir = sfs::path(fs::fullPath(L"build\\app-update-test-" + std::to_wstring(GetCurrentProcessId())));
+    wchar_t selfDir[MAX_PATH]{};
+    GetModuleFileNameW(nullptr, selfDir, MAX_PATH);
+    const auto exeDir = sfs::path(selfDir).parent_path();
+    const auto dir = exeDir / (L"app-update-test-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64() % 100000000ULL));
+    { std::error_code stale; sfs::remove_all(dir, stale); }
     sfs::create_directories(dir);
     int result = 0;
     try {
@@ -180,8 +206,13 @@ int wmain(int argc, wchar_t** argv) {
         outcome = replace(source, target, reopen);
         const auto marker = (installedDir / L"launched.txt").wstring();
         check(outcome.ok && outcome.changed && waitForFile(marker, 10000), "updated client launched");
-        Sleep(200);
-        check(fs::read(marker, 256) == ascii(text(currentVersion())) + " 0", "launched with --updated <old version> 0");
+        const auto expectedLine = ascii(text(currentVersion())) + " 0";
+        bool lineMatched = false;
+        for (int i = 0; i < 100 && !lineMatched; ++i) {
+            if (fs::isFile(marker)) { try { lineMatched = fs::read(marker, 256) == expectedLine; } catch (...) {} }
+            if (!lineMatched) Sleep(50);
+        }
+        check(lineMatched, "launched with --updated <old version> 0");
         fs::remove(marker);
 
         // The running client updating itself: its own image is renamed away, cleanup removes it later.
@@ -290,6 +321,7 @@ int wmain(int argc, wchar_t** argv) {
         result = 1;
     }
     std::error_code ignored;
-    sfs::remove_all(dir, ignored);
+    for (int i = 0; i < 20; ++i) { sfs::remove_all(dir, ignored); if (!sfs::exists(dir)) break; Sleep(100); }
+    if (sfs::exists(dir)) std::cerr << "WARN: leftover test directory " << dir.string() << "\n";
     return result;
 }

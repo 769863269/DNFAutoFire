@@ -61,6 +61,8 @@ struct Controller::Context final : InputSink {
         if (failure.compare_exchange_strong(empty, code ? code : ERROR_WRITE_FAULT))
             PostMessageW(ui, kInputCommandMessage, static_cast<WPARAM>(InputCommand::Error), failure.load());
         if (stopEvent) SetEvent(stopEvent);
+        // Wake GetMessage/MsgWait immediately: a hidden self-test has no keyboard traffic.
+        if (hookThreadId) PostThreadMessageW(hookThreadId, WM_QUIT, 0, 0);
     }
     void push(const Event& event) {
         const auto current = write.load(std::memory_order_relaxed);
@@ -177,10 +179,15 @@ struct Controller::Context final : InputSink {
             nullptr, desktopCallback, 0, 0, WINEVENT_OUTOFCONTEXT);
         self->foreground();
         SetEvent(self->ready);
-        while (!self->failure.load()) {
-            const int result = GetMessageW(&message, nullptr, 0, 0);
-            if (result <= 0) { if (result < 0) self->fail(GetLastError()); break; }
-            TranslateMessage(&message); DispatchMessageW(&message);
+        bool running = true;
+        while (running && !self->failure.load() && WaitForSingleObject(self->stopEvent, 0) != WAIT_OBJECT_0) {
+            const DWORD wake = MsgWaitForMultipleObjectsEx(1, &self->stopEvent, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            if (wake == WAIT_OBJECT_0) break;
+            if (wake != WAIT_OBJECT_0 + 1) { if (wake == WAIT_FAILED) self->fail(GetLastError()); break; }
+            while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+                if (message.message == WM_QUIT) { running = false; break; }
+                TranslateMessage(&message); DispatchMessageW(&message);
+            }
         }
         if (self->hook) UnhookWindowsHookEx(self->hook);
         if (self->foregroundHook) UnhookWinEvent(self->foregroundHook);
@@ -363,8 +370,16 @@ bool Controller::stop() {
     if (context->stopEvent) SetEvent(context->stopEvent);
     if (context->hookThreadId) PostThreadMessageW(context->hookThreadId, WM_QUIT, 0, 0);
     // Retain all state if a join fails: the root must keep the engine alive too.
-    if ((context->hookThread && WaitForSingleObject(context->hookThread, 5000) != WAIT_OBJECT_0)
-        || (context->workerThread && WaitForSingleObject(context->workerThread, 5000) != WAIT_OBJECT_0)) {
+    // Both joins share one 4s budget and are evaluated independently (no `||` short circuit).
+    const ULONGLONG deadline = GetTickCount64() + 4000;
+    auto joinOne = [deadline](HANDLE thread) {
+        if (!thread) return true;
+        const ULONGLONG now = GetTickCount64();
+        return WaitForSingleObject(thread, now < deadline ? static_cast<DWORD>(deadline - now) : 0) == WAIT_OBJECT_0;
+    };
+    const bool hookJoined = joinOne(context->hookThread);
+    const bool workerJoined = joinOne(context->workerThread);
+    if (!hookJoined || !workerJoined) {
         lastError_ = ERROR_TIMEOUT;
         return false;
     }

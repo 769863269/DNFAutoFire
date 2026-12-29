@@ -110,6 +110,18 @@ int main() {
         check(fs::exists(dir / L"config.ini") && Store((dir / L"config.json").wstring()).loadSettings().lastPreset == L"普通", "config.json unchanged");
         fs::remove(dir / L"config.ini");
 
+        // Missing settings block gets filled from INI while existing profiles stay untouched.
+        {
+            auto root = json::parse(readBytes(dir / L"config.json"));
+            root.erase(L"settings");
+            writeBytes(dir / L"config.json", json::serialize(root));
+            writeUtf16(dir / L"config.ini", L"[设置]\r\nLastPreset=普通\r\n");
+            const auto filled = migrateLegacyConfig(dir.wstring());
+            check(filled.error.empty() && filled.migrated() && !fs::exists(dir / L"config.ini"), "missing settings block filled");
+            const auto keptStore = Store((dir / L"config.json").wstring());
+            check(keptStore.presetNames().size() == 3, "existing profiles kept when filling settings");
+        }
+
         // Only the service part missing: import appsettings.json into the existing config.json.
         {
             auto root = json::parse(readBytes(dir / L"config.json"));

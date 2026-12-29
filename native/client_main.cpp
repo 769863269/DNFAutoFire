@@ -443,12 +443,17 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     } catch (const std::exception& error) {
         if (runtime) runtime->shutdown();
         if (self) { std::fprintf(stderr, "Self-test failed: %s\n", error.what()); return 20; }
+        if (GetEnvironmentVariableW(L"DAF_NO_DIALOGS", nullptr, 0) > 0) {
+            std::fprintf(stderr, "Client startup failed: %s\n", error.what());
+            return 1;
+        }
         const std::wstring detail = utf8ToWide(error.what());
         MessageBoxW(nullptr, (L"客户端启动或配置失败：\n" + detail).c_str(), L"DNF 连发工具", MB_ICONERROR);
         return 1;
     } catch (...) {
         if (runtime) runtime->shutdown();
-        if (!self) MessageBoxW(nullptr, L"客户端发生异常，已请求停止按键控制。", L"DNF 连发工具", MB_ICONERROR);
+        if (!self && GetEnvironmentVariableW(L"DAF_NO_DIALOGS", nullptr, 0) == 0)
+            MessageBoxW(nullptr, L"客户端发生异常，已请求停止按键控制。", L"DNF 连发工具", MB_ICONERROR);
         return 21;
     }
 }

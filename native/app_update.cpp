@@ -147,10 +147,23 @@ bool stopTargetProcesses(const std::wstring& target, const Options& options, std
     }
     const auto key = svc::processKey(target);
     std::vector<DWORD> running;
+    std::vector<DWORD> unknown;
     for (const auto& entry : svc::snapshotProcesses()) {
         if (entry.pid == self || !svc::matches(entry, key)) continue;
         const auto image = svc::imagePath(entry.pid);
-        if (!image.empty() && fs::samePath(image, target)) running.push_back(entry.pid);
+        if (image.empty()) unknown.push_back(entry.pid);
+        else if (fs::samePath(image, target)) running.push_back(entry.pid);
+    }
+    // A freshly spawned process may briefly refuse OpenProcess; retry only the unknown ones.
+    for (int attempt = 0; attempt < 5 && !unknown.empty(); ++attempt) {
+        Sleep(80);
+        std::vector<DWORD> stillUnknown;
+        for (const DWORD pid : unknown) {
+            const auto image = svc::imagePath(pid);
+            if (image.empty()) { stillUnknown.push_back(pid); continue; }
+            if (fs::samePath(image, target)) running.push_back(pid);
+        }
+        unknown.swap(stillUnknown);
     }
     // An AHK-era client closes on WM_CLOSE to its hidden main window (its exit routine releases keys).
     for (const HWND window : autoHotkeyWindows()) {

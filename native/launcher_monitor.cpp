@@ -183,6 +183,7 @@ void LauncherMonitor::step(const ServiceOptions& options, Snapshot& snapshot, un
     if (!enabled_) log_.info(L"DNF 启动器监控已按配置开启");
     enabled_ = true;
     const auto& entries = snapshot.get();
+    if (!snapshot.valid()) return; // Do not treat a failed snapshot as processes exiting.
     std::map<Key, std::vector<Candidate>> groups;
     for (const auto& e : entries) {
         if (e.session == 0 || lower(e.name) != L"client.exe") continue;
@@ -215,11 +216,25 @@ void LauncherMonitor::step(const ServiceOptions& options, Snapshot& snapshot, un
             const auto status = configure(key.path, configPath, error);
             if (status == LauncherConfigStatus::Updated) {
                 state.configHandled = true;
+                state.configFailures = 0; state.lastConfigError.clear();
                 log_.info(L"已设置启动器在游戏退出后保持最小化到托盘：" + configPath);
-            } else if (status == LauncherConfigStatus::AlreadyConfigured) state.configHandled = true;
+            } else if (status == LauncherConfigStatus::AlreadyConfigured) {
+                state.configHandled = true;
+                state.configFailures = 0; state.lastConfigError.clear();
+            }
             else {
-                state.nextConfigAttempt = now + 5000;
-                log_.warn(L"暂时无法设置启动器的退出行为，稍后重试：" + widenLossy(error));
+                // Exponential backoff (5s -> 10s -> 20s -> 40s -> 60s cap) and
+                // log deduplication so an unparseable config never floods the
+                // 128 KB rotating service log every 5 seconds.
+                const unsigned shift = state.configFailures < 3 ? state.configFailures : 3;
+                const unsigned long long delay = std::min(5000ull << shift, 60000ull);
+                state.nextConfigAttempt = now + delay;
+                const bool repeat = error == state.lastConfigError && state.configFailures >= 4;
+                ++state.configFailures;
+                if (!repeat) {
+                    log_.warn(L"暂时无法设置启动器的退出行为，" + std::to_wstring(delay / 1000) + L" 秒后重试：" + widenLossy(error));
+                    state.lastConfigError = error;
+                }
             }
         }
         const bool gameRunning = runningInSession(entries, gameKey, key.session);

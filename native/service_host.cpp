@@ -44,7 +44,7 @@ DWORD WINAPI control(DWORD code, DWORD, void*, void*) {
     switch (code) {
     case SERVICE_CONTROL_STOP:
     case SERVICE_CONTROL_SHUTDOWN:
-        report(SERVICE_STOP_PENDING, NO_ERROR, 10000);
+        report(SERVICE_STOP_PENDING, NO_ERROR, 15000);
         SetEvent(host.stop);
         return NO_ERROR;
     case SERVICE_CONTROL_INTERROGATE: return NO_ERROR;
@@ -78,7 +78,7 @@ void run() {
 
     const auto migration = migrateLegacyConfig(directory);
     if (migration.migrated()) log.info(L"已将旧配置合并到 config.json：" + joinNames(migration.imported) + L"；已移除：" + joinNames(migration.removed));
-    if (!migration.kept.empty()) log.warn(L"以下旧配置文件未删除（内容已由 config.json 取代或无法删除）：" + joinNames(migration.kept));
+    if (!migration.kept.empty()) log.warn(L"以下旧配置文件保留未删（对应配置已存在无需导入、或删除失败；如确认已不需要可手动删除）：" + joinNames(migration.kept));
     if (!migration.error.empty()) log.error(L"旧配置迁移失败，旧文件保持不变：" + migration.error);
 
     Store store(fs::join(directory, kConfigFileName));

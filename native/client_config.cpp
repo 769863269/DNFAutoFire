@@ -494,9 +494,9 @@ struct Store::Cache {
     fs::Stamp stamp;
     bool loaded = false;
     // Re-reads only when the file's metadata changed since the last read or write.
-    const Value& current(const std::wstring& path) {
+    const Value& current(const std::wstring& path, bool force = false) {
         const auto now = fs::stamp(path);
-        if (loaded && now == stamp) return document;
+        if (!force && loaded && now == stamp) return document;
         Value next = Value::object();
         if (now.exists) {
             try {
@@ -514,7 +514,10 @@ struct Store::Cache {
         // Without the cross-process lock a concurrent writer could be overwritten
         // (lost fields); the read path is safe without it, mutations are not.
         if (!lock.owned()) throw std::runtime_error("config.json lock is unavailable; not writing to avoid losing concurrent changes.");
-        Value next = current(path);
+        // Inside the cross-process lock always read the disk state: file stamps
+        // (size + mtime) can match when another writer replaced equal-size bytes
+        // within the filesystem timestamp resolution.
+        Value next = current(path, /*force=*/true);
         if (!next.find(L"version")) next.members().insert(next.members().begin(), {L"version", Value(kConfigSchemaVersion)});
         change(next);
         fs::writeAtomic(path, json::serialize(next));
@@ -657,14 +660,17 @@ void Store::cloneProfile(const std::wstring& source, const std::wstring& newName
         profileArray(root).push(std::move(copy));
     });
 }
-void Store::renameProfile(const std::wstring& name, const std::wstring& newName) const {
+Settings Store::renameProfile(const std::wstring& name, const std::wstring& newName) const {
     checkName(name); checkName(newName);
     cache_->mutate(path_, [&](Value& root) {
         if (!equal(name, newName) && findProfile(root, newName)) throw std::runtime_error("Profile already exists.");
         Value* profile = findProfile(root, name);
         if (!profile) throw std::runtime_error("Profile to rename does not exist.");
         profile->set(L"name", newName);
+        if (Value* settings = root.find(L"settings"))
+            if (settings->isObject() && equal(settings->at(L"lastProfile").string(), name)) settings->set(L"lastProfile", newName);
     });
+    return loadSettings();
 }
 void Store::deleteProfile(const std::wstring& name) const {
     checkName(name);
@@ -679,7 +685,7 @@ void Store::exportConfig(const std::wstring& file) const {
     if (trim(file).empty()) throw std::runtime_error("Export path is empty.");
     fs::ConfigLock lock; // Read the same document a concurrent writer would see.
     if (!lock.owned()) throw std::runtime_error("config.json lock is unavailable; not exporting to avoid an inconsistent snapshot.");
-    fs::writeAtomic(file, json::serialize(cache_->current(path_)));
+    fs::writeAtomic(file, json::serialize(cache_->current(path_, /*force=*/true)));
 }
 void Store::importConfig(const std::wstring& file) {
     if (trim(file).empty()) throw std::runtime_error("Import path is empty.");

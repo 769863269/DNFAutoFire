@@ -22,10 +22,10 @@ struct Handle {
 std::wstring lower(std::wstring s) { for (auto& c : s) c = wchar_t(towlower(c)); return s; }
 }
 
-std::vector<ProcessEntry> snapshotProcesses() {
+std::vector<ProcessEntry> snapshotProcesses(bool* ok) {
     std::vector<ProcessEntry> result;
     Handle snap(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
-    if (!snap) return result;
+    if (!snap) { if (ok) *ok = false; return result; }
     PROCESSENTRY32W entry{}; entry.dwSize = sizeof(entry);
     for (BOOL ok = Process32FirstW(snap.h, &entry); ok; ok = Process32NextW(snap.h, &entry)) {
         ProcessEntry e;
@@ -33,10 +33,11 @@ std::vector<ProcessEntry> snapshotProcesses() {
         if (!ProcessIdToSessionId(e.pid, &e.session)) e.session = 0;
         result.push_back(std::move(e));
     }
+    if (ok) *ok = true;
     return result;
 }
 const std::vector<ProcessEntry>& Snapshot::get() {
-    if (!taken_) { entries_ = snapshotProcesses(); taken_ = true; }
+    if (!taken_) { entries_ = snapshotProcesses(&ok_); taken_ = true; }
     return entries_;
 }
 
@@ -65,12 +66,14 @@ bool isProtectedSystemProcess(const ProcessEntry& entry) {
         L"secure system", L"wudfhost", L"msmpeng", L"msmpsvc", L"nissrv", L"securityhealthservice",
     };
     const auto key = processKey(entry.name);
-    if (key.empty()) return false;
+    // Fail closed: an unidentifiable process (no name or unreadable image path)
+    // must not be terminated or throttled by a config-driven list.
+    if (key.empty()) return true;
     for (const auto& name : denied) if (key == name) return true;
     // Any image under the Windows directory is part of the OS (or was placed
     // there by an administrator); never let a config-driven kill/limit touch it.
     const auto path = imagePath(entry.pid);
-    if (path.empty()) return false;
+    if (path.empty()) return true;
     wchar_t windowsDir[MAX_PATH]{};
     const UINT length = GetWindowsDirectoryW(windowsDir, MAX_PATH);
     if (!length || length >= MAX_PATH) return false;

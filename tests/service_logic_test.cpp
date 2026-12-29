@@ -62,6 +62,12 @@ int wmain(int argc, wchar_t** argv) {
         check(!isProtectedSystemProcess(critical), "game process is not protected");
         ProcessEntry selfEntry; selfEntry.pid = GetCurrentProcessId(); selfEntry.name = fs::modulePath();
         check(isProtectedSystemProcess(selfEntry) == false, "test executable outside Windows directory is not protected");
+        ProcessEntry unknown; unknown.pid = 0x7ffffff0; unknown.name = L"ProtectedService.exe";
+        check(isProtectedSystemProcess(unknown), "unidentifiable process image is fail-closed protected");
+        ProcessEntry noName; noName.pid = GetCurrentProcessId();
+        check(isProtectedSystemProcess(noName), "process without image name is protected");
+        bool snapshotOk = false; (void)snapshotProcesses(&snapshotOk);
+        check(snapshotOk, "process snapshot reports success");
 
         const std::wstring base = L"C:\\Tools\\DAF";
         check(resolvePath(L"DNFAutoFire.exe", base) == L"C:\\Tools\\DAF\\DNFAutoFire.exe", "relative to service directory");

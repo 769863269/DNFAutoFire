@@ -8,6 +8,7 @@
 #endif
 #include <windows.h>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -29,7 +30,7 @@ public:
 
     void opened(UiHost& host);                   // Drawer shown: detect once, refresh states.
     float paint(UiHost& host, float top);
-    void finish(UiHost& host);                   // Handles kToolboxDoneMessage.
+    void finish(UiHost& host, bool statesOnly = false); // Handles kToolboxDoneMessage.
     void cancelConfirm(int id) { if (id != confirm_) confirm_ = 0; }
     std::wstring hoverText(int id) const;
     const std::wstring& directory() const { return directory_; }
@@ -44,6 +45,7 @@ private:
     void detect(UiHost& host);
     void chooseFolder(UiHost& host);
     void refreshStates();
+    void refreshStatesAsync(UiHost& host);
     float paintDirectory(UiHost& host, float y);
     float paintComponents(UiHost& host, float y);
     float paintCleaning(UiHost& host, float y);
@@ -58,6 +60,15 @@ private:
     std::thread worker_;
     std::mutex mutex_;
     Result result_;
+    struct StatesResult {
+        std::mutex mutex;
+        std::wstring directory;
+        std::vector<toolbox::State> states;
+        unsigned generation = 0;
+        bool ready = false, inFlight = false;
+    };
+    std::shared_ptr<StatesResult> statesResult_ = std::make_shared<StatesResult>();
+    unsigned stateGeneration_ = 0;
 };
 
 } // namespace dafclient

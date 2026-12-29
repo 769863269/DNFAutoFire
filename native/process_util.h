@@ -14,16 +14,20 @@ struct ProcessEntry {
     DWORD pid = 0, parent = 0, session = 0;
     std::wstring name; // Image file name as reported by Toolhelp, e.g. "DNF.exe".
 };
-std::vector<ProcessEntry> snapshotProcesses();
+// Sets *ok to false when the toolhelp snapshot could not be taken (the returned
+// list is then incomplete and must not be treated as "process exited").
+std::vector<ProcessEntry> snapshotProcesses(bool* ok = nullptr);
 
 // Lazily captured once per service loop iteration and shared by all monitors.
 class Snapshot {
 public:
     const std::vector<ProcessEntry>& get();
-    void invalidate() { taken_ = false; }
+    void invalidate() { taken_ = false; ok_ = true; }
+    bool valid() { (void)get(); return ok_; }
 private:
     std::vector<ProcessEntry> entries_;
     bool taken_ = false;
+    bool ok_ = true;
 };
 
 // Comparison key of a configured process: lower case, no directory, no ".exe".

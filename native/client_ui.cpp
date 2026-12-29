@@ -70,6 +70,18 @@ enum : int {
 
 D2D1_RECT_F box(float x, float y, float w, float h) { return D2D1::RectF(x, y, x + w, y + h); }
 bool contains(const D2D1_RECT_F& r, float x, float y) { return x >= r.left && x < r.right && y >= r.top && y < r.bottom; }
+std::wstring utf8Reason(const char* text) {
+    if (!text || !*text) return L"";
+    const int n = MultiByteToWideChar(CP_UTF8, 0, text, -1, nullptr, 0);
+    if (n <= 1) return L"";
+    std::wstring out(size_t(n - 1), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text, -1, out.data(), n);
+    return out;
+}
+std::wstring withReason(const wchar_t* prefix, const char* reason) {
+    const auto r = utf8Reason(reason);
+    return r.empty() ? std::wstring(prefix) : std::wstring(prefix) + L"：" + r;
+}
 D2D1_RECT_F intersect(const D2D1_RECT_F& a, const D2D1_RECT_F& b) {
     return D2D1::RectF(std::max(a.left, b.left), std::max(a.top, b.top), std::min(a.right, b.right), std::min(a.bottom, b.bottom));
 }
@@ -275,6 +287,8 @@ struct ClientUi::Impl : UiHost {
     int hover = -1, pressed = -1;
     Drawer drawer = Drawer::None;
     bool menu = false, overflow = false, ext = false, confirmDelete = false;
+    float overflowScroll = 0.f;
+    bool scrollDragging = false; float scrollDragOffset = 0.f;
     std::vector<int> hiddenTabs;
     Capture capture;
     int errorId = 0; std::wstring errorText;
@@ -302,6 +316,9 @@ struct ClientUi::Impl : UiHost {
     }
     const Theme& theme() const { return options.theme == L"light" ? lightTheme() : darkTheme(); }
     void invalidate() { if (main) InvalidateRect(main, nullptr, FALSE); }
+    float drawerViewH() const { return drawer == Drawer::Service ? 644.f : 692.f; }
+    float maxDrawerScroll() const { return std::max(0.f, contentHeight - drawerViewH()); }
+    float maxOverflowScroll() const { return std::max(0.f, 34.f * float(hiddenTabs.size() > 12 ? hiddenTabs.size() - 12 : 0)); }
 
     // ---------------------------------------------------------------- model
     bool keyOn(const std::wstring& name) const {
@@ -347,8 +364,8 @@ struct ClientUi::Impl : UiHost {
             if (callbacks.settingsChanged) callbacks.settingsChanged(profile, options);
             invalidate();
             return true;
-        } catch (...) {
-            showMessage(L"无法写入配置文件，请检查 config.json 的写入权限。", true);
+        } catch (const std::exception& e) {
+            showMessage(withReason(L"无法写入配置文件", e.what()), true);
             return false;
         }
     }
@@ -416,7 +433,7 @@ struct ClientUi::Impl : UiHost {
             options.lastPreset = profile.name;
             store.saveSettings(options);
             refreshNames();
-        } catch (...) { showMessage(L"无法读取方案，请检查配置文件。", true); return false; }
+        } catch (const std::exception& e) { showMessage(withReason(L"无法读取方案", e.what()), true); return false; }
         comboSel = 0; resetScroll(); menu = overflow = confirmDelete = false; cancelCapture(); clearError();
         if (callbacks.settingsChanged) callbacks.settingsChanged(profile, options);
         invalidate();
@@ -434,7 +451,7 @@ struct ClientUi::Impl : UiHost {
             Profile p; p.name = uniqueName(L"新方案");
             store.saveProfile(p);
             if (switchProfile(p.name)) beginRename();
-        } catch (...) { showMessage(L"无法新建方案。", true); }
+        } catch (const std::exception& e) { showMessage(withReason(L"无法新建方案", e.what()), true); }
     }
     bool cloneProfile() {
         if (!flush()) return false;
@@ -442,7 +459,7 @@ struct ClientUi::Impl : UiHost {
             const auto name = uniqueName(profile.name + L" 副本");
             store.cloneProfile(profile.name, name);
             return switchProfile(name);
-        } catch (...) { showMessage(L"无法复制方案。", true); return false; }
+        } catch (const std::exception& e) { showMessage(withReason(L"无法复制方案", e.what()), true); return false; }
     }
     // Whole-file export / import of config.json; the picker dialogs return "" on cancel.
     void exportConfig() {
@@ -454,7 +471,7 @@ struct ClientUi::Impl : UiHost {
             if (file.empty()) return;
             store.exportConfig(file);
             showMessage(L"已导出配置到 " + file, false);
-        } catch (...) { showMessage(L"无法导出配置，请检查文件是否被占用。", true); }
+        } catch (const std::exception& e) { showMessage(withReason(L"无法导出配置", e.what()), true); }
     }
     void importConfig() {
         try {
@@ -473,7 +490,7 @@ struct ClientUi::Impl : UiHost {
             if (callbacks.settingsChanged) callbacks.settingsChanged(profile, options);
             showMessage(names.empty() ? L"已导入配置。" : L"已导入配置，共 " + std::to_wstring(names.size()) + L" 个方案。", false);
             invalidate();
-        } catch (...) { showMessage(L"导入失败，请确认选择的是本程序导出的 config.json。", true); }
+        } catch (const std::exception& e) { showMessage(withReason(L"导入失败，请确认选择的是本程序导出的 config.json", e.what()), true); }
     }
     void deleteProfile() {
         if (names.size() < 2) return;
@@ -486,7 +503,7 @@ struct ClientUi::Impl : UiHost {
             const auto next = names[std::min<size_t>(size_t(std::max<ptrdiff_t>(0, index - 1)), names.size() - 1)];
             menu = false; confirmDelete = false;
             switchProfile(next);
-        } catch (...) { showMessage(L"无法删除方案。", true); }
+        } catch (const std::exception& e) { showMessage(withReason(L"无法删除方案", e.what()), true); }
     }
     bool renameProfile(const std::wstring& raw) {
         const auto name = trim(raw);
@@ -498,12 +515,13 @@ struct ClientUi::Impl : UiHost {
             showMessage(L"已有同名方案。", true); return false;
         }
         if (!flush()) return false;
-        try {
-            store.renameProfile(profile.name, name);
-            profile.name = name; options.lastPreset = name;
-            store.saveSettings(options); refreshNames();
-            if (callbacks.settingsChanged) callbacks.settingsChanged(profile, options);
-        } catch (...) { showMessage(L"无法重命名方案。", true); return false; }
+        const auto oldName = profile.name;
+        // Store renames the profile and updates settings.lastProfile in one locked atomic write.
+        try { store.renameProfile(oldName, name); }
+        catch (const std::exception& e) { showMessage(withReason(L"无法重命名方案", e.what()), true); return false; }
+        profile.name = name; options.lastPreset = name;
+        try { refreshNames(); } catch (...) {}
+        if (callbacks.settingsChanged) callbacks.settingsChanged(profile, options);
         invalidate();
         return true;
     }
@@ -1031,7 +1049,7 @@ struct ClientUi::Impl : UiHost {
             if (hovered(IdOverflow) || overflow) canvas.fillRound(r, 7, t.surface2);
             canvas.insetRing(r, 7, t.line2, 1);
             canvas.text(label, mono(12), x + w / 2, cy, t.text2, Align::Center);
-            hit(r, IdOverflow, [this] { overflow = !overflow; menu = ext = false; invalidate(); });
+        hit(r, IdOverflow, [this] { if (!overflow) overflowScroll = 0.f; overflow = !overflow; menu = ext = false; invalidate(); });
             overflowAnchor = r;
             x += w + 6;
         }
@@ -1120,21 +1138,35 @@ struct ClientUi::Impl : UiHost {
     }
     void paintOverflow() {
         const auto& t = theme();
-        const float w = 200, h = 12 + 34.f * hiddenTabs.size();
+        overflowScroll = std::clamp(overflowScroll, 0.f, maxOverflowScroll());
+        const float w = 200, listH = std::min<size_t>(hiddenTabs.size(), 12) * 34.f, h = 12 + std::max(34.f, listH);
         const auto r = box(overflowAnchor.left, 102, w, h);
         canvas.shadow(r, 10, t.shadow, 24, 64); canvas.fillRound(r, 10, t.surface); canvas.insetRing(r, 10, t.line2, 1);
         hit(r, IdMenuPanel, [] {});
-        float y = r.top + 6;
+        const auto listArea = box(r.left + 2, r.top + 6, w - 4, h - 12);
+        canvas.pushClip(listArea);
+        const bool wasClipping = clipHits; const auto oldClip = hitClip;
+        clipHits = true; hitClip = listArea;
+        float y = r.top + 6 - overflowScroll;
         for (int index : hiddenTabs) {
             const int id = IdOverflowItem + index;
             const auto ir = box(r.left + 6, y, w - 12, 34);
-            Color bg = t.surface2; bg.a *= motion.value(AnimHover + id, hovered(id) ? 1.f : 0.f, 110);
+            const float bgA = motion.value(AnimHover + id, hovered(id) ? 1.f : 0.f, 110);
+            Color bg = t.surface2; bg.a *= bgA;
             canvas.fillRound(ir, 7, bg);
             canvas.text(names[size_t(index)], sans(13), ir.left + 10, y + 17, t.text, Align::Left, w - 70);
             canvas.text(std::to_wstring(countFor(size_t(index))), mono(11), ir.right - 10, y + 17, t.text3, Align::Right);
             const auto name = names[size_t(index)];
-            hit(ir, id, [this, name] { overflow = false; switchProfile(name); });
+            hit(ir, id, [this, name] { overflow = false; overflowScroll = 0.f; switchProfile(name); });
             y += 34;
+        }
+        clipHits = wasClipping; hitClip = oldClip;
+        canvas.popClip();
+        if (maxOverflowScroll() > 0.f) {
+            const float totalH = 34.f * float(std::max<size_t>(1, hiddenTabs.size()));
+            const float trackH = h - 20, thumbH = std::max(18.f, trackH * (listH / totalH));
+            const float ty = r.top + 10 + (trackH - thumbH) * (overflowScroll / maxOverflowScroll());
+            canvas.fillRound(box(r.right - 5, ty, 2, thumbH), 1, t.text3);
         }
     }
     void paintKeyboard() {
@@ -1491,7 +1523,8 @@ struct ClientUi::Impl : UiHost {
             const auto svc = servicePanel.summary();
             const Color dot = ServicePanel::toneColor(t, svc.tone);
             canvas.fillCircle(1006, 76, 4, dot);
-            canvas.text(svc.state, sans(12, 500), 1018, 76, dot);
+            canvas.text(svc.state, sans(12, 500), 1018, 76, t.text);
+            if (svc.tone == ServiceTone::Busy) uiSpinner(1018 + canvas.textWidth(svc.state, sans(12, 500)) + 12, 76);
         }
         canvas.setLayer(1.f, drawerDx, 0.f);
         iconButton(IdSheetClose, 1232, 60, Icon::Close, [this] { openDrawer(Drawer::None); });
@@ -2015,7 +2048,14 @@ struct ClientUi::Impl : UiHost {
         // falling back to names.size() on a no-match filter would reserve rows
         // that paintQuick never draws.
         const size_t rows = std::min<size_t>(quickShown.size(), 8);
-        return 52 + 10 + rows * 50.f - 4 + 10 + 46;
+        const float listH = rows ? (rows * 50.f + 16.f) : 58.f;
+        return 52 + listH + 46;
+    }
+    void resizeQuick() {
+        if (!quick || !IsWindow(quick)) return;
+        const int w = int(std::lround(360 * scale)), h = int(std::lround(quickHeight() * scale));
+        SetWindowPos(quick, nullptr, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        quickCanvas.resize(UINT(w), UINT(h));
     }
     void paintQuick() {
         const auto& t = darkTheme();
@@ -2042,7 +2082,7 @@ struct ClientUi::Impl : UiHost {
             quickCanvas.fillRound(rr, 10, t.surface2); quickCanvas.ring(rr, 10, t.accent, 1.5f);
             quickCanvas.popClip();
         } else {
-            quickCanvas.text(L"没有匹配的方案", sans(13), 18, 78, t.text3);
+            quickCanvas.text(L"没有匹配的方案", sans(13), 18, 62 + 29, t.text3);
         }
         for (size_t r = 0; r < rows; ++r) {
             const size_t i = r + size_t(quickScroll);
@@ -2051,7 +2091,8 @@ struct ClientUi::Impl : UiHost {
             const float y = 62 + r * 50.f;
             const bool sel = int(i) == quickSel, current = name == profile.name;
             if (current && running) { quickCanvas.glow(27, y + 23, 3, 10, t.ledGlow); quickCanvas.fillCircle(27, y + 23, 3, t.led); }
-            else quickCanvas.fillCircle(27, y + 23, 3, current ? t.led : t.ledOff);
+            else if (current) quickCanvas.fillCircle(27, y + 23, 3, t.accent);
+            else quickCanvas.fillCircle(27, y + 23, 3, t.ledOff);
             float right = 336;
             const auto count = std::to_wstring(countFor(name)) + L" 键";
             quickCanvas.text(count, mono(11.5f), right, y + 23, t.text3, Align::Right);
@@ -2088,11 +2129,11 @@ struct ClientUi::Impl : UiHost {
         quickScroll = std::max(0, quickSel - 7);
         HMONITOR monitor = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTONEAREST);
         MONITORINFO info{}; info.cbSize = sizeof(info); GetMonitorInfoW(monitor, &info);
-        const int w = int(std::lround(360 * scale)), h = int(std::lround(quickHeight() * scale));
         const RECT& wa = info.rcWork;
+        const int w = int(std::lround(360 * scale)), h = int(std::lround(quickHeight() * scale));
         SetWindowPos(quick, HWND_TOPMOST, wa.left + (wa.right - wa.left - w) / 2, wa.top + (wa.bottom - wa.top - h) / 2, w, h, SWP_NOACTIVATE);
         quickCanvas.resize(UINT(w), UINT(h));
-        ShowWindow(main, SW_HIDE);
+        // Keep main untouched: if it was open it stays open behind the popup; if in tray it stays hidden.
         auxMotion.jump(AnimQuickSel, 62 + float(quickSel - quickScroll) * 50.f);
         startFade(quick, AnimQuickFade); // Fades in instead of popping up.
         ShowWindow(quick, SW_SHOW); SetForegroundWindow(quick); SetFocus(quick);
@@ -2101,39 +2142,48 @@ struct ClientUi::Impl : UiHost {
     void quickStart() {
         if (quickSel < 0 || size_t(quickSel) >= quickShown.size()) return;
         const auto name = quickShown[size_t(quickSel)];
+        if (!switchProfile(name)) return; // Keep the list open when the change could not be written.
         ShowWindow(quick, SW_HIDE);
-        if (switchProfile(name) && start(false)) showNotice(nullptr, L"已切换到「" + name + L"」", L"连发运行中", true);
+        if (start(false)) showNotice(nullptr, L"已切换到「" + name + L"」", L"连发运行中", true);
+        else showNotice(nullptr, L"已切换方案，但连发未能启动", L"请打开主界面查看原因", false);
     }
     // Type-to-filter for the quick switch: rebuilds the visible row list and
     // keeps the selection anchored on the current profile when possible.
     void applyQuickFilter() {
         quickShown.clear();
-        if (quickFilter.empty()) {
-            for (size_t i = 0; i < names.size(); ++i) quickShown.push_back(names[i]);
-            return;
+        if (quickFilter.empty()) for (const auto& name : names) quickShown.push_back(name);
+        else {
+            const auto needle = lower(quickFilter);
+            for (const auto& name : names)
+                if (lower(name).find(needle) != std::wstring::npos) quickShown.push_back(name);
         }
-        const auto needle = lower(quickFilter);
-        for (const auto& name : names) {
-            auto hay = lower(name);
-            if (hay.find(needle) != std::wstring::npos) quickShown.push_back(name);
+        if (quickShown.empty()) { quickSel = -1; quickScroll = 0; }
+        else {
+            const auto cur = std::find(quickShown.begin(), quickShown.end(), profile.name);
+            if (cur != quickShown.end()) quickSel = int(cur - quickShown.begin());
+            else if (quickSel < 0 || size_t(quickSel) >= quickShown.size()) quickSel = 0;
+            quickSel = std::clamp(quickSel, 0, int(quickShown.size()) - 1);
+            const int maxScroll = std::max(0, int(quickShown.size()) - 8);
+            quickScroll = std::clamp(quickScroll, 0, maxScroll);
+            if (quickSel < quickScroll) quickScroll = quickSel;
+            if (quickSel >= quickScroll + 8) quickScroll = quickSel - 7;
+            quickScroll = std::clamp(quickScroll, 0, maxScroll);
         }
-        if (quickShown.empty()) { quickSel = -1; return; }
-        // Prefer keeping the current profile selected if it still matches.
-        const auto cur = std::find(quickShown.begin(), quickShown.end(), profile.name);
-        quickSel = cur != quickShown.end() ? int(cur - quickShown.begin()) : 0;
-        if (quickSel < quickScroll) quickScroll = quickSel;
-        if (quickSel >= quickScroll + 8) quickScroll = quickSel - 7;
+        resizeQuick();
     }
     void quickKey(WPARAM vk) {
         const int n = int(quickShown.size());
         if (vk == VK_BACK) {
             if (!quickFilter.empty()) { quickFilter.pop_back(); applyQuickFilter(); }
-        } else if (vk == VK_UP && n > 0) quickSel = (quickSel + n - 1) % n;
-        else if (vk == VK_DOWN && n > 0) quickSel = (quickSel + 1) % n;
+        } else if (vk == VK_UP && n > 0) quickSel = (std::max(0, quickSel) + n - 1) % n;
+        else if (vk == VK_DOWN && n > 0) quickSel = (std::max(0, quickSel) + 1) % n;
         else if (vk == VK_RETURN || vk == VK_SPACE) { quickStart(); return; }
         else if (vk == VK_ESCAPE) { ShowWindow(quick, SW_HIDE); return; }
-        if (quickSel < quickScroll) quickScroll = quickSel;
-        if (quickSel >= quickScroll + 8) quickScroll = quickSel - 7;
+        if (n > 0 && quickSel >= 0) {
+            if (quickSel < quickScroll) quickScroll = quickSel;
+            if (quickSel >= quickScroll + 8) quickScroll = quickSel - 7;
+            quickScroll = std::clamp(quickScroll, 0, std::max(0, n - 8));
+        }
         invalidateQuick();
     }
     void quickChar(WCHAR ch) {
@@ -2378,15 +2428,14 @@ struct ClientUi::Impl : UiHost {
         const int x = std::max<int>(area.left, area.right - margin - w), y = std::max<int>(area.top, area.bottom - margin - h);
         SetWindowPos(noticeWnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_NOOWNERZORDER);
         noticeCanvas.resize(UINT(w), UINT(h));
-        const bool wasShown = noticeShown;
         noticeShown = true;
         if (!IsWindowVisible(noticeWnd)) {
             startFade(noticeWnd, AnimNoticeFade);
             ShowWindow(noticeWnd, SW_SHOWNOACTIVATE);
         } else ensureAuxFrames(); // Already up (or fading out): stay, with the new text.
         InvalidateRect(noticeWnd, nullptr, FALSE);
-        // Keep the 2.2s countdown from the first notice: rapid toggles must not make the card permanent.
-        if (main && !wasShown) SetTimer(main, kNoticeTimer, kNoticeMs, nullptr);
+        // Restart the 2.2s countdown for the latest card so rapid toggles never cut the new message short.
+        if (main) SetTimer(main, kNoticeTimer, kNoticeMs, nullptr);
         // Exclusive fullscreen draws over every topmost window, so back the card with the
         // tray balloon (and the opt-in beep) instead of leaving the player without feedback.
         if (covered) announce(title, detail);
@@ -2446,6 +2495,30 @@ struct ClientUi::Impl : UiHost {
     }
     void mouse(UINT msg, LPARAM lParam) {
         const float x = float(GET_X_LPARAM(lParam)) / scale, y = float(GET_Y_LPARAM(lParam)) / scale;
+        const float navH = drawer == Drawer::Service ? 48.f : 0.f, viewH = drawerViewH();
+        const float trackTop = 114 + navH, trackH = 692 - navH - 12;
+        const float maxS = maxDrawerScroll();
+        const float thumbH = contentHeight > 0 ? std::max(24.f, trackH * viewH / contentHeight) : trackH;
+        const float thumbY = trackTop + (trackH - thumbH) * (maxS > 0 ? std::clamp(scrollTarget / maxS, 0.f, 1.f) : 0.f);
+        if (scrollDragging) {
+            if (msg == WM_MOUSEMOVE || msg == WM_LBUTTONUP) {
+                const float usable = std::max(1.f, trackH - thumbH);
+                scrollTarget = std::clamp((y - trackTop - scrollDragOffset) / usable * maxS, 0.f, maxS);
+                if (msg == WM_LBUTTONUP) { scrollDragging = false; ReleaseCapture(); pressed = -1; }
+                invalidate(); return;
+            }
+            if (msg == WM_LBUTTONDOWN) return;
+        }
+        if (msg == WM_LBUTTONDOWN && !suppressHits && drawer != Drawer::None && contentHeight > viewH + 4.f &&
+            x >= 1263.f && x <= 1278.f && y >= trackTop && y <= trackTop + trackH) {
+            message.clear();
+            scrollDragging = true;
+            const bool insideThumb = y >= thumbY && y <= thumbY + thumbH;
+            scrollDragOffset = insideThumb ? (y - thumbY) : thumbH / 2.f;
+            const float usable = std::max(1.f, trackH - thumbH);
+            scrollTarget = std::clamp((y - trackTop - scrollDragOffset) / usable * maxS, 0.f, maxS);
+            pressed = -1; SetCapture(main); invalidate(); return;
+        }
         const Hit* h = hitAt(x, y);
         const int id = h ? h->id : -1;
         switch (msg) {
@@ -2520,13 +2593,17 @@ struct ClientUi::Impl : UiHost {
             return 0;
         case WM_MOUSELEAVE: if (self->hover != -1) { self->hover = -1; self->invalidate(); } return 0;
         case WM_MOUSEWHEEL:
+            if (self->overflow) {
+                self->overflowScroll = std::clamp(self->overflowScroll - float(GET_WHEEL_DELTA_WPARAM(wParam)) / WHEEL_DELTA * 68.f, 0.f, self->maxOverflowScroll());
+                self->invalidate(); return 0;
+            }
             if (self->drawer == Drawer::Service && self->servicePanel.wheel(float(GET_WHEEL_DELTA_WPARAM(wParam)) / WHEEL_DELTA)) {
                 self->invalidate(); return 0;
             }
             if (self->drawer != Drawer::None) {
                 self->commitEdit();
                 const float delta = float(GET_WHEEL_DELTA_WPARAM(wParam)) / WHEEL_DELTA * 48.f;
-                const float maxScroll = std::max(0.f, self->contentHeight - 692.f);
+                const float maxScroll = self->maxDrawerScroll();
                 self->scrollTarget = std::clamp(self->scrollTarget - delta, 0.f, maxScroll); // Smooth scrolling.
                 self->invalidate();
             }
@@ -2541,7 +2618,7 @@ struct ClientUi::Impl : UiHost {
             else if (wParam == kAnimTimer) { self->invalidate(); if (self->quick && IsWindowVisible(self->quick)) self->invalidateQuick(); }
             return 0;
         case kServiceDoneMessage: self->servicePanel.finish(*self); return 0;
-        case kToolboxDoneMessage: self->toolboxPanel.finish(*self); return 0;
+        case kToolboxDoneMessage: self->toolboxPanel.finish(*self, wParam == 1); return 0;
         case WM_COMMAND:
             if (HIWORD(wParam) == EN_CHANGE && reinterpret_cast<HWND>(lParam) == self->textEdit && self->editing == Edit::Text && self->textChange) {
                 auto change = self->textChange;
@@ -2737,8 +2814,10 @@ std::wstring ClientUi::serviceNotice() const { return impl_->servicePanel.notice
 bool ClientUi::processMessage(MSG& message) {
     auto& ui = *impl_;
     const bool key = message.message == WM_KEYDOWN || message.message == WM_SYSKEYDOWN;
-    if ((message.hwnd == ui.nameEdit || message.hwnd == ui.numberEdit || message.hwnd == ui.textEdit) && message.message == WM_KEYDOWN) {
-        if (message.wParam == VK_RETURN || message.wParam == VK_TAB) {
+        if ((message.hwnd == ui.nameEdit || message.hwnd == ui.numberEdit || message.hwnd == ui.textEdit) && message.message == WM_KEYDOWN) {
+            // Tab in an overlay field (picker search) stays in the field and never submits.
+            if (message.wParam == VK_TAB && message.hwnd == ui.textEdit) return true;
+            if (message.wParam == VK_RETURN || message.wParam == VK_TAB) {
             ui.textSubmitted = message.wParam == VK_RETURN && message.hwnd == ui.textEdit;
             ui.commitEdit();
             ui.textSubmitted = false;

@@ -8,6 +8,7 @@
 #include <windows.h>
 #include <d2d1.h>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -108,6 +109,8 @@ private:
     update::ExeInfo pendingInfo_;
     update::Offer pendingOffer_ = update::Offer::None;
     bool quitAfter_ = false, updateChanged_ = false;
+    struct QueryState { std::mutex mutex; svcctl::Info info; bool inFlight = false, ready = false; };
+    std::shared_ptr<QueryState> queryState_ = std::make_shared<QueryState>();
     ProcessPicker picker_;
 };
 

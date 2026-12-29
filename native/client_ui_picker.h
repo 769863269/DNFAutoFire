@@ -7,6 +7,8 @@
 #endif
 #include <windows.h>
 #include <functional>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -26,7 +28,9 @@ std::vector<RunningProcess> runningProcesses();
 
 class ProcessPicker {
 public:
-    using Choose = std::function<void(const std::wstring& name)>;
+    // Returns true when the choice was accepted; false keeps a multi-select picker open
+    // with the typed text intact and does not advance the added counter.
+    using Choose = std::function<bool(const std::wstring& name)>;
     // Non-empty text marks a row as unavailable (e.g. "已添加") and replaces its tag.
     using Status = std::function<std::wstring(const std::wstring& name)>;
 
@@ -38,14 +42,15 @@ public:
     bool active() const { return active_; }
     void paint(UiHost& host);          // Overlay over the drawer; call after the drawer content.
     bool wheel(float notches);         // True when the overlay consumed the wheel.
-    void reload();                     // Re-reads the running processes.
+    void reload();                     // Re-reads the running processes synchronously (open).
+    void requestReload();              // Re-reads on a worker thread without blocking UI.
     std::vector<const RunningProcess*> visible() const; // After filtering.
     void setFilter(const std::wstring& filter) { filter_ = filter; scroll_ = 0; }
     bool submit(UiHost& host, const std::wstring& text); // Enter in the search box.
 
     static constexpr int kIdBase = 7600, kIdEnd = 8000;
 private:
-    void choose(UiHost& host, const std::wstring& name);
+    bool choose(UiHost& host, const std::wstring& name);
     void focusSearch(UiHost& host);
     void resetScroll(UiHost& host);
     bool active_ = false, closeOnChoose_ = false;
@@ -57,6 +62,12 @@ private:
     float cardTop_ = 112.f;
     int added_ = -1;                   // Count shown in the footer; -1 hides it.
     unsigned long long lastReload_ = 0;
+    struct ReloadState {
+        std::mutex mutex;
+        std::vector<RunningProcess> pending;
+        bool inFlight = false, ready = false;
+    };
+    std::shared_ptr<ReloadState> reloadState_ = std::make_shared<ReloadState>();
 };
 
 // Shows the system "open file" dialog for an .exe, starting in folder.

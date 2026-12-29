@@ -38,6 +38,8 @@ private:
     struct State {
         unsigned long long nextConfigAttempt = 0, nextCloseAttempt = 0, gameExitedAt = 0;
         bool gameWasObserved = false, gameExited = false, configHandled = false;
+        unsigned configFailures = 0;
+        std::string lastConfigError;
     };
     struct Identity { fs::Stamp manifest = {}; bool launcher = false; };
     bool isLauncher(const std::wstring& path);

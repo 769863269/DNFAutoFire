@@ -270,7 +270,6 @@ MigrationReport migrateLegacyConfig(const std::wstring& directory) {
             root = json::parse(fs::read(target, 4 * 1024 * 1024));
             if (!root.isObject()) throw std::runtime_error("config.json must contain a JSON object.");
         }
-        const bool hadClient = root.find(L"settings") || root.find(L"profiles");
         const bool hadService = root.find(L"service") != nullptr;
         bool iniImported = false, appImported = false;
         std::wstring problems;
@@ -281,11 +280,23 @@ MigrationReport migrateLegacyConfig(const std::wstring& directory) {
         };
         // Each legacy file is imported on its own, so a damaged one never blocks the other.
         if (fs::isFile(ini)) {
-            if (hadClient) report.kept.push_back(kLegacyIniName);
-            else try {
+            try {
+                // Fill only the blocks that config.json does not have yet
+                // (settings / profiles); never overwrite an existing section.
+                Value iniRoot = Value::object();
+                importLegacyIni(iniRoot, decodeLegacyText(fs::read(ini, 4 * 1024 * 1024)));
                 Value next = root;
-                importLegacyIni(next, decodeLegacyText(fs::read(ini, 4 * 1024 * 1024)));
-                root = std::move(next); iniImported = true;
+                bool changed = false;
+                if (!root.find(L"settings") || !root.at(L"settings").isObject()) {
+                    next.set(L"settings", iniRoot.at(L"settings")); changed = true;
+                }
+                if (!root.find(L"profiles") || !root.at(L"profiles").isArray()) {
+                    next.set(L"profiles", iniRoot.at(L"profiles")); changed = true;
+                }
+                if (changed && !root.find(L"legacyIni") && iniRoot.find(L"legacyIni"))
+                    next.set(L"legacyIni", iniRoot.at(L"legacyIni"));
+                if (changed) { root = std::move(next); iniImported = true; }
+                else report.kept.push_back(kLegacyIniName);
             } catch (const std::exception& error) { note(kLegacyIniName, error); report.kept.push_back(kLegacyIniName); }
         }
         if (fs::isFile(app)) {
@@ -324,8 +335,7 @@ MigrationReport migrateLegacyConfig(const std::wstring& directory) {
         if (fs::isFile(dev) && (appImported || hadService)) drop(dev, kLegacyServiceDevJsonName);
     } catch (const std::exception& error) {
         report.imported.clear(); report.removed.clear();
-        std::wstring detail;
-        for (const unsigned char c : std::string(error.what())) detail.push_back(wchar_t(c));
+        const std::wstring detail = utf8ToWide(error.what());
         report.error = report.error.empty() ? detail : report.error + L"；" + detail;
     }
     return report;

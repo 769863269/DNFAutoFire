@@ -153,7 +153,6 @@ ConfigLock::ConfigLock() {
         if (GetLastError() == ERROR_ACCESS_DENIED) {
             mutex_ = OpenMutexW(MUTEX_MODIFY_STATE | SYNCHRONIZE, FALSE, name.c_str());
             canRelease_ = mutex_ != nullptr;
-            if (!mutex_) mutex_ = OpenMutexW(SYNCHRONIZE, FALSE, name.c_str());
         }
         if (!mutex_) return;
     } else {
@@ -163,11 +162,13 @@ ConfigLock::ConfigLock() {
         if (!enforceSharedAcl(mutex_, true, true)) { CloseHandle(mutex_); mutex_ = nullptr; canRelease_ = false; return; }
     }
     const DWORD wait = WaitForSingleObject(mutex_, 10000);
-    owned_ = wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED;
+    // Never keep a lock we cannot ReleaseMutex on destruction: without
+    // MUTEX_MODIFY_STATE the mutex would stay owned by this thread until exit.
+    owned_ = canRelease_ && (wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED);
 }
 ConfigLock::~ConfigLock() {
-    // Without MUTEX_MODIFY_STATE, closing the handle releases ownership as an
-    // abandoned mutex; Store re-reads under the lock so that state is safe.
+    // Closing a handle does NOT release a mutex; only an explicit ReleaseMutex
+    // (or thread termination) does. Only owned_ with canRelease_ reaches here.
     if (owned_ && canRelease_) ReleaseMutex(mutex_);
     if (mutex_) CloseHandle(mutex_);
 }

@@ -6,6 +6,7 @@
 #include "win_fs.h"
 #include <shellapi.h>
 #include <algorithm>
+#include <thread>
 
 namespace dafclient {
 using namespace gfx;
@@ -29,13 +30,38 @@ void ToolboxPanel::refreshStates() {
     items_ = toolbox::items(toolbox::userRoots(directory_));
     states_.clear();
     for (const auto& item : items_) states_.push_back(toolbox::status(item));
+    ++stateGeneration_;
+}
+void ToolboxPanel::refreshStatesAsync(UiHost& host) {
+    items_ = toolbox::items(toolbox::userRoots(directory_));
+    states_.assign(items_.size(), toolbox::State::NotInstalled);
+    const unsigned gen = ++stateGeneration_;
+    const auto dir = directory_;
+    auto state = statesResult_;
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->inFlight = true;
+        state->ready = false;
+    }
+    HWND window = host.uiWindow();
+    std::thread([state, dir, gen, window] {
+        std::vector<toolbox::State> out;
+        try { for (const auto& item : toolbox::items(toolbox::userRoots(dir))) out.push_back(toolbox::status(item)); }
+        catch (...) {}
+        {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            state->states = std::move(out); state->directory = dir; state->generation = gen;
+            state->ready = true; state->inFlight = false;
+        }
+        PostMessageW(window, kToolboxDoneMessage, 1, 0); // wParam=1: states-only refresh
+    }).detach();
 }
 
 void ToolboxPanel::opened(UiHost& host) {
     if (!detected_) { detected_ = true; detect(host); return; }
     // The remembered folder may have been moved or deleted since.
     if (!directory_.empty() && !toolbox::isGameDirectory(directory_)) { detect(host); return; }
-    refreshStates();
+    refreshStatesAsync(host);
 }
 
 void ToolboxPanel::run(UiHost& host, const wchar_t* busyText, std::function<Result()> job) {
@@ -52,7 +78,24 @@ void ToolboxPanel::run(UiHost& host, const wchar_t* busyText, std::function<Resu
     host.uiInvalidate();
 }
 
-void ToolboxPanel::finish(UiHost& host) {
+void ToolboxPanel::finish(UiHost& host, bool statesOnly) {
+    if (statesOnly) {
+        std::vector<toolbox::State> states;
+        std::wstring dir;
+        unsigned gen = 0;
+        {
+            std::lock_guard<std::mutex> lock(statesResult_->mutex);
+            if (!statesResult_->ready) return;
+            states = std::move(statesResult_->states); statesResult_->states.clear();
+            dir = statesResult_->directory; gen = statesResult_->generation;
+            statesResult_->ready = false;
+        }
+        if (gen == stateGeneration_ && dir == directory_ && states.size() == items_.size()) {
+            states_ = std::move(states);
+            host.uiInvalidate();
+        }
+        return;
+    }
     if (worker_.joinable()) worker_.join();
     busy_ = false;
     Result result;
@@ -69,7 +112,7 @@ void ToolboxPanel::finish(UiHost& host) {
     } else if (!result.message.empty()) {
         if (result.ok) host.uiHint(result.message); else host.uiMessage(result.message, true);
     }
-    refreshStates();
+    refreshStatesAsync(host);
     host.uiInvalidate();
 }
 
@@ -88,7 +131,7 @@ bool ToolboxPanel::useDirectory(UiHost* host, const std::wstring& directory, con
     }
     directory_ = fs::fullPath(directory); source_ = source; detected_ = true;
     try { store_.saveGameDirectory(directory_); } catch (...) {}
-    refreshStates();
+    if (host) refreshStatesAsync(*host); else refreshStates();
     if (host) { host->uiHint(L"游戏目录已设为 " + directory_); host->uiInvalidate(); }
     return true;
 }
@@ -134,8 +177,8 @@ float ToolboxPanel::paintDirectory(UiHost& host, float y) {
         host.uiSpinner(907 + c.textWidth(busyText_, sans(14, 600)) + 10, y + 26);
         c.textWrapped(L"正在查找运行中的 DNF、启动器、注册表和常见安装位置", sans(12), 881, y + 40, 360, 16, t.text2);
     } else if (found) {
-        c.textWrapped(directory_, mono(12.5f), 907, y + 14, 330, 16, t.text);
-        c.textWrapped(L"来源：" + source_, sans(12), 881, y + 46, 360, 16, t.text2);
+        c.text(directory_, mono(12.5f), 907, y + 22, t.text, Align::Left, 333);
+        c.text(L"来源：" + source_, sans(12), 881, y + 46, t.text2, Align::Left, 360);
     } else {
         c.text(L"未找到游戏目录", sans(14, 600), 907, y + 26, t.text);
         c.textWrapped(L"自动识别失败，请选择包含 DNF.exe 的游戏根目录", sans(12), 881, y + 40, 360, 16, t.text2);
@@ -163,7 +206,7 @@ float ToolboxPanel::paintComponents(UiHost& host, float y) {
     unsigned disabled = 0, present = 0;
     for (const auto s : states_) { if (s == toolbox::State::Disabled) ++disabled; if (s != toolbox::State::NotInstalled) ++present; }
     host.uiHitsEnabled(ready);
-    c.setOpacity(ready ? 1.f : .45f);
+    c.setOpacity(ready ? 1.f : .68f);
     float x = 864;
     x += host.uiButton(IdDisable, x, y, L"禁用无用组件", ButtonStyle::Primary, [this, &host] {
         const auto roots = toolbox::userRoots(directory_);
@@ -213,10 +256,10 @@ float ToolboxPanel::paintComponents(UiHost& host, float y) {
         const Color tagColor = state == toolbox::State::Disabled ? t.accentText : state == toolbox::State::Normal ? t.text : t.text3;
         const wchar_t* tag = state == toolbox::State::Disabled ? L"已禁用" : state == toolbox::State::Normal ? L"未禁用" : L"未安装";
         c.textWrapped(item.label, sans(13), 881, ry + 2, 280, 17, state == toolbox::State::NotInstalled ? t.text3 : t.text);
-        // A small LED mirrors the keycaps: lit when the component is disabled.
+        // Accent dot (not the running-green LED) marks a component handled by the toolbox.
         const float lx = 1239 - c.textWidth(tag, sans(12)) - 10;
         const float lit = host.uiAnim(IdRow + int(i), state == toolbox::State::Disabled ? 1.f : 0.f, 260);
-        c.fillCircle(lx, ry + rowH / 2, 3, mix(t.ledOff, t.led, lit));
+        c.fillCircle(lx, ry + rowH / 2, 3, mix(t.ledOff, t.accent, lit));
         c.text(tag, sans(12), 1239, ry + rowH / 2, tagColor, Align::Right);
         ry += rowH;
     }
@@ -240,7 +283,7 @@ float ToolboxPanel::paintCleaning(UiHost& host, float y) {
         const std::wstring text = confirm_ == id ? confirmLabel : label;
         const float w = host.uiButtonWidth(text);
         host.uiHitsEnabled(ready);
-        c.setOpacity(ready ? 1.f : .45f);
+        c.setOpacity(ready ? 1.f : .68f);
         host.uiButton(id, 1239 - w, ry + 21, text, confirm_ == id ? ButtonStyle::Danger : style, std::move(click));
         c.setOpacity(1.f);
         host.uiHitsEnabled(true);

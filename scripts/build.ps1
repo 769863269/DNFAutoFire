@@ -95,12 +95,27 @@ if (!$SkipTests) {
         if ($LASTEXITCODE) { throw "$test failed" }
     }
     foreach ($mode in @('--self-test', '--ui-self-test')) {
-        $process = Start-Process -FilePath $OutputFile -ArgumentList $mode -WindowStyle Hidden -PassThru
-        $null = $process.Handle
+        # Redirect pipes with UseShellExecute=$false: launching a GUI-subsystem EXE via
+        # Start-Process lets it attach to this console and can hang the caller shell.
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $OutputFile
+        $psi.Arguments = $mode
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $process = [System.Diagnostics.Process]::Start($psi)
+        $outTask = $process.StandardOutput.ReadToEndAsync()
+        $errTask = $process.StandardError.ReadToEndAsync()
         if (!$process.WaitForExit(20000)) {
-            if ($process.MainModule.FileName -eq $OutputFile) { $process.Kill(); $process.WaitForExit() }
+            Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+            $null = $process.WaitForExit(5000)
             throw "$mode timed out"
         }
+        $process.WaitForExit()
+        $stdOut = $outTask.Result; $stdErr = $errTask.Result
+        if ($stdOut) { Write-Output $stdOut.TrimEnd() }
+        if ($stdErr) { Write-Warning $stdErr.TrimEnd() }
         if ($process.ExitCode) { throw "$mode failed with exit code $($process.ExitCode)" }
         Write-Output "PASS $mode"
     }
@@ -108,8 +123,8 @@ if (!$SkipTests) {
         & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tests\$test.ps1")
         if ($LASTEXITCODE) { throw "$test failed" }
     }
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'tests\client_singleton_test.ps1') -Client $OutputFile
-    if ($LASTEXITCODE) { throw 'Native singleton test failed' }
+    # Run in-process: spawning a nested console powershell.exe here can hang on exit.
+    & (Join-Path $root 'tests\client_singleton_test.ps1') -Client $OutputFile
 }
 if ($Benchmark) {
     # Scheduler-only measurement (no SendInput); see native/BENCHMARK.md.

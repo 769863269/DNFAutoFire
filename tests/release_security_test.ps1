@@ -5,6 +5,7 @@ $root = Split-Path $PSScriptRoot -Parent
 $check = Join-Path $root 'scripts\assert-release-security.ps1'
 $testDir = Join-Path $root ('build\test-results\release-security-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $testDir -Force | Out-Null
+try {
 $sample = Join-Path $testDir 'sample.txt'
 [IO.File]::WriteAllText($sample, 'release security test fixture; not executable')
 $hash = (Get-FileHash -LiteralPath $sample -Algorithm SHA256).Hash
@@ -59,4 +60,7 @@ if ((Test-Path -LiteralPath $release) -and
         if ($_.Exception.Message -notlike 'Release blocked:*') { throw }
     }
     Write-Output 'PASS: actual detected 0.1.4.1 binary is rejected without executing it'
+}
+} finally {
+    Remove-Item -LiteralPath $testDir -Recurse -Force -ErrorAction SilentlyContinue
 }

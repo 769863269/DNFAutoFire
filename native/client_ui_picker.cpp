@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cwctype>
 #include <map>
+#include <thread>
 
 namespace dafclient {
 using namespace gfx;
@@ -50,6 +51,22 @@ void ProcessPicker::reload() {
     items_ = runningProcesses();
     lastReload_ = GetTickCount64();
 }
+void ProcessPicker::requestReload() {
+    auto state = reloadState_;
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        if (state->inFlight) return;
+        state->inFlight = true;
+    }
+    lastReload_ = GetTickCount64();
+    std::thread([state] {
+        auto list = runningProcesses();
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->pending = std::move(list);
+        state->ready = true;
+        state->inFlight = false;
+    }).detach();
+}
 
 void ProcessPicker::open(UiHost& host, std::wstring title, std::wstring subtitle, Choose choose, Status status,
                          bool closeOnChoose, float anchorTop, float anchorBottom, int added) {
@@ -70,7 +87,7 @@ void ProcessPicker::resetScroll(UiHost& host) {
 void ProcessPicker::focusSearch(UiHost& host) {
     host.uiFocusText(IdSearch,
         [this, &host](const std::wstring& text, bool submitted) { if (submitted) submit(host, text); },
-        [this, &host](const std::wstring& text) { setFilter(trim(text)); host.uiInvalidate(); });
+        [this, &host](const std::wstring& text) { setFilter(trim(text)); resetScroll(host); host.uiInvalidate(); });
 }
 void ProcessPicker::close(UiHost& host) {
     if (!active_) return;
@@ -87,11 +104,12 @@ std::vector<const RunningProcess*> ProcessPicker::visible() const {
             rows.push_back(&item);
     return rows;
 }
-void ProcessPicker::choose(UiHost& host, const std::wstring& name) {
+bool ProcessPicker::choose(UiHost& host, const std::wstring& name) {
     auto callback = choose_;
-    if (callback) callback(name);
-    if (added_ >= 0) ++added_;
-    if (closeOnChoose_) close(host); else host.uiInvalidate();
+    const bool ok = callback ? callback(name) : false;
+    if (ok && added_ >= 0) ++added_;
+    if (ok && closeOnChoose_) close(host); else host.uiInvalidate();
+    return ok;
 }
 bool ProcessPicker::submit(UiHost& host, const std::wstring& raw) {
     const auto text = trim(raw);
@@ -101,8 +119,7 @@ bool ProcessPicker::submit(UiHost& host, const std::wstring& raw) {
     for (const auto* row : visible()) if (!status_ || status_(row->name).empty()) selectable.push_back(row);
     const bool exact = std::any_of(selectable.begin(), selectable.end(), [&](const RunningProcess* r) { return lower(r->name) == lower(text); });
     const std::wstring name = selectable.size() == 1 && !exact ? selectable.front()->name : text;
-    filter_.clear(); resetScroll(host);
-    choose(host, name);
+    if (choose(host, name)) { filter_.clear(); resetScroll(host); }
     if (active_) focusSearch(host); // Keep typing to add the next one.
     return true;
 }
@@ -146,8 +163,18 @@ void ProcessPicker::paint(UiHost& host) {
         [this, &host](const std::wstring& text, bool submitted) { if (submitted) submit(host, text); },
         [this, &host](const std::wstring& text) { setFilter(trim(text)); host.uiInvalidate(); });
 
-    // Refresh the process list quietly while the picker stays open.
-    if (active_ && GetTickCount64() - lastReload_ > 15000) { reload(); host.uiInvalidate(); }
+    // Apply completed background scans on the UI thread; scan again while open every 15s.
+    {
+        std::lock_guard<std::mutex> lock(reloadState_->mutex);
+        if (reloadState_->ready) {
+            items_ = std::move(reloadState_->pending);
+            reloadState_->pending.clear();
+            reloadState_->ready = false;
+            lastReload_ = GetTickCount64();
+            host.uiInvalidate();
+        }
+        if (active_ && !reloadState_->inFlight && GetTickCount64() - lastReload_ > 15000) requestReload();
+    }
 
     const auto rows = visible();
     std::vector<const RunningProcess*> selectable;
@@ -163,8 +190,10 @@ void ProcessPicker::paint(UiHost& host) {
     const auto refreshBox = box(kLeft + kWidth - 16 - rw - 20, top + 110, rw + 28, 24);
     if (refreshHot) c.fillRound(refreshBox, 6, t.surface3);
     c.icon(Icon::Refresh, refreshBox.left + 6, refreshBox.top + 5, 14, refreshHot ? t.text : t.text2);
-    c.text(L"刷新", refreshFont, refreshBox.left + 22, top + 122, refreshHot ? t.text : t.text2);
-    host.uiHit(refreshBox, IdRefresh, [this, &host] { reload(); host.uiInvalidate(); });
+    bool scanning = false;
+    { std::lock_guard<std::mutex> lock(reloadState_->mutex); scanning = reloadState_->inFlight; }
+    c.text(scanning ? L"刷新中" : L"刷新", refreshFont, refreshBox.left + 22, top + 122, refreshHot ? t.text : t.text2);
+    host.uiHit(refreshBox, IdRefresh, [this, &host] { requestReload(); host.uiInvalidate(); });
 
     const auto list = D2D1::RectF(kLeft + 8, listTop, kLeft + kWidth - 8, listBottom);
     contentHeight_ = rows.size() * kRow;

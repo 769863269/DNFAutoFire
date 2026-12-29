@@ -159,7 +159,9 @@ public:
     std::wstring loadGameDirectory() const;                  // toolbox.gameDirectory (game root chosen or detected).
     void saveGameDirectory(const std::wstring& directory) const;
     void cloneProfile(const std::wstring& source, const std::wstring& newName) const;
-    void renameProfile(const std::wstring& name, const std::wstring& newName) const; // Keeps its position.
+    // Renames the profile and updates settings.lastProfile in one atomic write;
+    // returns the resulting settings. Keeps the profile's position.
+    Settings renameProfile(const std::wstring& name, const std::wstring& newName) const;
     void deleteProfile(const std::wstring& name) const;
     // Whole-document export / import: the exported file is a byte-level copy of the
     // current config.json (unknown members included); importing replaces the file in

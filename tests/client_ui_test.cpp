@@ -20,7 +20,10 @@ void expect(bool condition,const char* message) {
 }
 }
 int main() {
-    const auto path=std::filesystem::absolute(L"build/client-ui-test-"+std::to_wstring(GetCurrentProcessId())+L".json");
+    wchar_t modulePath[MAX_PATH]{};
+    GetModuleFileNameW(nullptr,modulePath,MAX_PATH);
+    const auto moduleDir=std::filesystem::path(modulePath).parent_path();
+    const auto path=moduleDir/(L"client-ui-test-"+std::to_wstring(GetCurrentProcessId())+L".json");
     Store store(path.wstring());
     unsigned starts=0,stops=0,changes=0;
     bool allowStop=true,allowStart=true;
@@ -217,12 +220,13 @@ int main() {
         {
             wchar_t selfPath[MAX_PATH]{}; GetModuleFileNameW(nullptr,selfPath,MAX_PATH);
             ServicePanel panel(store,selfPath);
-            const auto dir=std::filesystem::absolute(L"build/client-ui-update-"+std::to_wstring(GetCurrentProcessId()));
+            const auto dir=moduleDir/(L"client-ui-update-"+std::to_wstring(GetCurrentProcessId()));
             std::filesystem::create_directories(dir);
             const auto picked=(dir/L"DNFAutoFire.exe").wstring(), same=(dir/L"Same.exe").wstring(), notes=(dir/L"notes.exe").wstring();
-            CopyFileW(selfPath,picked.c_str(),FALSE); CopyFileW(selfPath,same.c_str(),FALSE);
-            { HANDLE f=CreateFileW(picked.c_str(),FILE_APPEND_DATA,0,nullptr,OPEN_EXISTING,0,nullptr); DWORD n=0; WriteFile(f,"new",3,&n,nullptr); CloseHandle(f); }
-            { HANDLE f=CreateFileW(notes.c_str(),GENERIC_WRITE,0,nullptr,CREATE_ALWAYS,0,nullptr); DWORD n=0; WriteFile(f,"text",4,&n,nullptr); CloseHandle(f); }
+            bool copied=CopyFileW(selfPath,picked.c_str(),FALSE)!=FALSE&&CopyFileW(selfPath,same.c_str(),FALSE)!=FALSE;
+            expect(copied,"update: test copies created");
+            { HANDLE f=CreateFileW(picked.c_str(),FILE_APPEND_DATA,0,nullptr,OPEN_EXISTING,0,nullptr); DWORD n=0; bool ok=f!=INVALID_HANDLE_VALUE&&WriteFile(f,"new",3,&n,nullptr)&&n==3; if(f!=INVALID_HANDLE_VALUE) CloseHandle(f); expect(ok,"update: append succeeded"); }
+            { HANDLE f=CreateFileW(notes.c_str(),GENERIC_WRITE,0,nullptr,CREATE_ALWAYS,0,nullptr); DWORD n=0; bool ok=f!=INVALID_HANDLE_VALUE&&WriteFile(f,"text",4,&n,nullptr)&&n==4; if(f!=INVALID_HANDLE_VALUE) CloseHandle(f); expect(ok,"update: notes file written"); }
             std::wstring error;
             expect(!panel.chooseUpdate(selfPath,error)&&error.find(L"当前正在运行")!=std::wstring::npos,"update: the running program itself is refused");
             error.clear();
@@ -237,7 +241,7 @@ int main() {
             std::error_code ignored; std::filesystem::remove_all(dir,ignored);
         }
     }
-    std::filesystem::remove(path);
+    std::error_code ignoredCleanup; std::filesystem::remove(path,ignoredCleanup);
     // Keycap LED fade must keep the board cache invalid until it settles;
     // otherwise a mid-fade bitmap is reused and the LED never lights up.
     {

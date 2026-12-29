@@ -97,7 +97,8 @@ function Write-Version([string]$Version, [string]$Stamp) {
     Write-Text $manifest ([regex]::Replace((Read-Text $manifest), $manifestPattern, "`${1}$Version`$3"))
     # Only tag_name changes; the release notes (body) keep their text and CRLF escapes.
     $info = Read-Text $versionFile
-    Write-Text $versionFile ([regex]::Replace($info, '("tag_name"\s*:\s*"v)[^"]*(")', "`${1}$Version`$2"))
+    $updatedInfo = [regex]::Replace($info, '("tag_name"\s*:\s*"v)[^"]*(")', "`${1}$Version`$2")
+    Write-Text $versionFile ($updatedInfo -replace "\r?\n", "`r`n")
 }
 
 $state = Read-State

@@ -87,10 +87,25 @@ bool ServicePanel::flush(UiHost& host) {
     }
 }
 bool ServicePanel::refresh() {
-    const auto next = svcctl::query(executable_);
-    if (next == info_) return false;
-    info_ = next;
-    return true;
+    bool changedNow = false;
+    {
+        std::lock_guard<std::mutex> lock(queryState_->mutex);
+        if (queryState_->ready) {
+            const auto next = queryState_->info;
+            queryState_->ready = false;
+            if (!(next == info_)) { info_ = next; changedNow = true; }
+        }
+        if (queryState_->inFlight || busy_) return changedNow;
+        queryState_->inFlight = true;
+    }
+    auto state = queryState_;
+    const auto exe = executable_;
+    std::thread([state, exe] {
+        auto next = svcctl::query(exe);
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->info = std::move(next); state->ready = true; state->inFlight = false;
+    }).detach();
+    return changedNow;
 }
 ServiceSummary ServicePanel::summarize(const svcctl::Info& info, bool busy) {
     if (busy) return {L"处理中", L"正在与 Windows 服务管理器通信，请稍候", ServiceTone::Busy};
@@ -221,20 +236,22 @@ void ServicePanel::openProcessPicker(UiHost& host, int index, float anchorTop, f
         picker_.open(host, L"选择游戏进程", L"服务检测到该进程启动后开始工作，默认 DNF.exe",
             [this, &host](const std::wstring& name) {
                 const auto value = trim(name);
-                if (value.empty() || value.find_first_of(L"\\/:*?\"<>|") != std::wstring::npos) { host.uiMessage(L"请填写游戏的进程名，例如 DNF.exe。", true); return; }
+                if (value.empty() || value.find_first_of(L"\\/:*?\"<>|") != std::wstring::npos) { host.uiMessage(L"请填写游戏的进程名，例如 DNF.exe。", true); return false; }
                 if (value != options_.gameProcess) { options_.gameProcess = value; changed(host); }
+                return true;
             },
             [this](const std::wstring& name) { return svc::processKey(name) == svc::processKey(options_.gameProcess) ? std::wstring(L"当前") : std::wstring(); },
             true, anchorTop, anchorBottom);
         return;
     }
-    picker_.open(host, L"选择进程", std::wstring(L"添加到“") + kLists[index].title + L"”，可连续选择多个",
-        [this, &host, index](const std::wstring& name) {
-            std::wstring error;
-            const bool added = addItem(index, name, error);
-            if (added) { changed(host); host.uiHint(L"已添加 " + trim(name)); }
-            else if (!error.empty()) host.uiMessage(error, true);
-        },
+        picker_.open(host, L"选择进程", std::wstring(L"添加到“") + kLists[index].title + L"”，可连续选择多个",
+            [this, &host, index](const std::wstring& name) {
+                std::wstring error;
+                const bool added = addItem(index, name, error);
+                if (added) { changed(host); host.uiHint(L"已添加 " + trim(name)); }
+                else if (!error.empty()) host.uiMessage(error, true);
+                return added;
+            },
         [this, index](const std::wstring& name) {
             const auto key = svc::processKey(name);
             for (const auto& item : list(index)) if (svc::processKey(item) == key) return std::wstring(L"已添加");

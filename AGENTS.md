@@ -10,7 +10,7 @@ DNF 连发工具（DAF，chenyu 魔改版）。当前版本以根目录 `Version
 | `native/icons/` | `app.ico`（资源 1，窗口/EXE）、`running.ico`（资源 2，托盘运行中）、`stopped.ico`（资源 3，托盘未启动） |
 | `native/fonts/` | 内置 Noto Sans SC / JetBrains Mono 子集（SIL OFL 1.1），以 RCDATA 201–206 编入 EXE（Regular / Medium / SemiBold 的 Noto Sans SC，以及 Regular / SemiBold / Bold 的 JetBrains Mono；目录中的 JetBrainsMono-Medium.ttf 未编入） |
 | `tests/` | `json_test.cpp`、`game_toolbox_test.cpp`、`client_config_test.cpp`、`config_migrate_test.cpp`、`service_logic_test.cpp`、`client_input_test.cpp`、`client_ui_test.cpp`、`native_schedule_test.cpp`、`app_update_test.cpp` + `legacy_client.cpp/.rc`（AHK 版替身）、`native_benchmark.cpp`，以及 `build_tools_test.ps1`、`release_security_test.ps1`、`client_singleton_test.ps1` |
-| `scripts/` | `build.ps1`（唯一构建入口）、`bump-version.ps1`（版本递增 / 校验）、`publish.ps1`（发布）、`verify-build-tools.ps1`（Zig 哈希固定）、`inspect-native-dependencies.ps1`、`assert-release-security.ps1` + `release-security.json`（已检出样本黑名单）、开发工具 `build-icons.py`、`subset-fonts.py`、`read-huorong-evidence.py` |
+| `scripts/` | `build.ps1`（唯一构建入口）、`bump-version.ps1`（版本递增 / 校验）、`publish.ps1`（发布）、`verify-build-tools.ps1`（Zig 哈希固定）、`inspect-native-dependencies.ps1`、`assert-release-security.ps1` + `release-security.json`（已检出样本黑名单）、开发工具 `build-icons.py`、`subset-fonts.py`、`read-huorong-evidence.py`、`capture-manual.py`（沙箱隔离重拍操作手册五张配图：`python scripts/capture-manual.py [exe]`，不安装真实服务、不触碰真实游戏目录；依赖 Pillow 与 Windows OCR） |
 | `docs/security/` | 2026-09-24 火绒核查记录与 `evidence/` 原始证据 |
 | `docs/操作手册.md` + `docs/images/manual/` | 面向普通玩家的图文操作手册，五张带编号标注的界面截图（1280×800 窗口原尺寸）。界面文字、布局或默认值变化时同步重拍并更新说明，README 顶部链接到此 |
 | `dist/` | 发布流程同步的 `DNFAutoFire.exe` 与本地 `config.json`（Git 忽略） |
