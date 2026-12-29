@@ -430,16 +430,16 @@ float ServicePanel::paintGame(UiHost& host, float y) {
     const auto& t = host.uiTheme();
     host.uiSection(y, L"游戏检测"); y += 27.4f;
     const bool editable = !busy_;
-    // Each row needs a title + control line plus a full-width explanation below it;
-    // 44px rows let the note collide with the next divider and clip the last row.
-    const float rowH = 56.f;
+    // Each row needs a title + control line plus a full-width explanation below it,
+    // with breathing room above and below the divider lines.
+    const float rowH = 64.f;
     const float h = rowH * 3;
     c.insetRing(box(864, y, 392, h), 12, t.line, 1);
     const auto label = [&](float ry, const wchar_t* text) { c.text(text, sans(13, 500), 881, ry + 24, editable ? t.text : t.text3); };
     // Field explanations for the three settings whose meaning is not obvious
     // (b7 review: key constraints like "kills the target only, never the tree"
     // should be readable on the panel, not only in the docs).
-    const auto note = [&](float ry, const wchar_t* text) { c.text(text, sans(10.5f), 881, ry + 50, t.text3, Align::Left, 358); };
+    const auto note = [&](float ry, const wchar_t* text) { c.text(text, sans(10.5f), 881, ry + 48, t.text3, Align::Left, 358); };
     label(y, L"游戏进程");
     note(y, L"从运行中的 DNF 自动识别，也可手动输入");
     {
