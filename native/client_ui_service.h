@@ -47,6 +47,10 @@ public:
     bool flush(UiHost& host);                     // Saves pending option edits now.
     void cancelConfirm() { confirmUninstall_ = false; }
     void paintOverlay(UiHost& host) { picker_.paint(host); } // Process picker, above the drawer.
+    void paintTabs(UiHost& host, float y);                   // Fixed two-tab navigation at the top of the drawer.
+    void resetTab() { tab_ = 0; tabChanged_ = false; }
+    bool consumeTabChange() { const bool c = tabChanged_; tabChanged_ = false; return c; }
+    int tab() const { return tab_; }
     bool wheel(float notches) { return picker_.wheel(notches); }
     bool escape(UiHost& host);                    // Closes the picker; false when nothing was open.
     void closeOverlays(UiHost& host) { picker_.close(host); }
@@ -66,7 +70,7 @@ public:
     bool removeItem(int list, size_t index);          // False for the locked client entry.
     bool locked(int list, const std::wstring& item) const; // autoStart entry that is this EXE.
     void setOptions(const ServiceOptions& options);
-    void openProcessPicker(UiHost& host, int list);  // list: 0 kill, 1 limit, 3 autoStop, 4 game process.
+    void openProcessPicker(UiHost& host, int list, float anchorTop = 200.f, float anchorBottom = 232.f, int added = -1);
     void pickProgram(UiHost& host);                  // File dialog for autoStart.
     // Program update from a picked EXE: choose (validated, shown for confirmation), then
     // confirm (stops service and client, swaps the file, reopens) or cancel.
@@ -80,6 +84,7 @@ public:
 private:
     enum List { Kill, Limit, AutoStart, AutoStop, ListCount, GameProcess = ListCount };
     std::vector<std::wstring>& list(int index);
+    const std::vector<std::wstring>& list(int index) const;
     void changed(UiHost& host);
     void run(UiHost& host, const wchar_t* busyText, std::function<svcctl::Result()> operation);
     float paintStatus(UiHost& host, float y);
@@ -92,6 +97,8 @@ private:
     std::wstring executable_;
     ServiceOptions options_;
     bool dirty_ = false, confirmUninstall_ = false, busy_ = false;
+    int tab_ = 0;
+    bool tabChanged_ = false;
     std::wstring busyText_;
     svcctl::Info info_;
     std::thread worker_;

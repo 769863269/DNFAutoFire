@@ -19,6 +19,7 @@ enum : int {
     IdInstall = ServicePanel::kIdBase, IdStart, IdStop, IdRestart, IdUninstall, IdLog,
     IdGame, IdPollDec, IdPollInc, IdDelayDec, IdDelayInc, IdPrioritySw, IdPriorityNormal, IdPriorityAbove, IdLauncherSw, IdLocked,
     IdUpdatePick, IdUpdateConfirm, IdUpdateCancel,
+    IdTabStatus = ServicePanel::kIdBase + 91, IdTabRules = ServicePanel::kIdBase + 92,
     IdAdd = ServicePanel::kIdBase + 50,      // + list
     IdRemove = ServicePanel::kIdBase + 100   // + list * 100 + index
 };
@@ -67,6 +68,9 @@ std::vector<std::wstring>& ServicePanel::list(int index) {
     case AutoStart: return options_.autoStart;
     default: return options_.autoStop;
     }
+}
+const std::vector<std::wstring>& ServicePanel::list(int index) const {
+    return const_cast<ServicePanel*>(this)->list(index);
 }
 void ServicePanel::changed(UiHost& host) { dirty_ = true; host.uiScheduleServiceSave(); host.uiInvalidate(); }
 bool ServicePanel::flush(UiHost& host) {
@@ -212,7 +216,7 @@ void ServicePanel::confirmUpdate(UiHost& host) {
     if (busy_) pendingPath_.clear(); else quitAfter_ = false;
 }
 
-void ServicePanel::openProcessPicker(UiHost& host, int index) {
+void ServicePanel::openProcessPicker(UiHost& host, int index, float anchorTop, float anchorBottom, int added) {
     if (index == GameProcess) {
         picker_.open(host, L"选择游戏进程", L"服务检测到该进程启动后开始工作，默认 DNF.exe",
             [this, &host](const std::wstring& name) {
@@ -221,7 +225,7 @@ void ServicePanel::openProcessPicker(UiHost& host, int index) {
                 if (value != options_.gameProcess) { options_.gameProcess = value; changed(host); }
             },
             [this](const std::wstring& name) { return svc::processKey(name) == svc::processKey(options_.gameProcess) ? std::wstring(L"当前") : std::wstring(); },
-            true);
+            true, anchorTop, anchorBottom);
         return;
     }
     picker_.open(host, L"选择进程", std::wstring(L"添加到“") + kLists[index].title + L"”，可连续选择多个",
@@ -238,7 +242,7 @@ void ServicePanel::openProcessPicker(UiHost& host, int index) {
             if (index != AutoStop && key == svc::processKey(executable_)) return std::wstring(L"本程序");
             return std::wstring();
         },
-        false);
+        false, anchorTop, anchorBottom, added);
 }
 void ServicePanel::pickProgram(UiHost& host) {
     const auto base = fs::directoryOf(executable_);
@@ -260,6 +264,8 @@ std::wstring ServicePanel::notice() const {
 }
 std::wstring ServicePanel::hoverText(int id) const {
     switch (id) {
+    case IdTabStatus: return L"服务状态、程序更新与游戏检测";
+    case IdTabRules: return L"进程优化与后台进程规则";
     case IdInstall: return info_.legacy.empty() ? L"注册为自动启动的 Windows 服务（LocalSystem）并立即启动"
                                                  : L"注册本程序为服务，停止并删除旧版 " + info_.legacy.front() + L" 服务，再删除旧版服务程序和 bat 脚本";
     case IdStop: return L"停止后，游戏启动时不再自动打开连发、调整优先级或处理后台进程";
@@ -276,6 +282,35 @@ std::wstring ServicePanel::hoverText(int id) const {
     case IdUpdateCancel: return L"不更新，保持当前程序";
     default: return L"";
     }
+    // Chips have no separate id; hovering their remove button reveals the full name/path.
+    if (id >= IdRemove) {
+        const int listIndex = (id - IdRemove) / 100;
+        const size_t index = size_t(id - IdRemove - listIndex * 100);
+        if (listIndex >= 0 && listIndex < ListCount && index < list(listIndex).size()) return list(listIndex)[index];
+    }
+    return L"";
+}
+
+void ServicePanel::paintTabs(UiHost& host, float y) {
+    auto& c = host.uiCanvas();
+    const auto& t = host.uiTheme();
+    const float ty = y + 8, tw = 192, h = 32;
+    const auto bar = box(864, ty, tw * 2 + 8, h);
+    c.fillRound(bar, 9, t.surface2); c.insetRing(bar, 9, t.line, 1);
+    const float k = host.uiAnim(kIdBase + 93, tab_ ? 1.f : 0.f, 180);
+    const auto pill = box(lerp(864, 864 + tw + 8, k), ty + 2, tw, h - 4);
+    c.shadow(pill, 6, rgb(0, .16f), 1, 2); c.fillRound(pill, 7, t.surface); c.ring(pill, 7, t.line2, 1);
+    const auto tab = [&](int id, float x, const wchar_t* label, bool selected) {
+        const bool hot = host.uiHovered(id);
+        const Color fg = selected ? t.text : (hot ? t.text : t.text3);
+        c.text(label, sans(12.5f, selected ? 600 : 500), x + tw / 2, ty + h / 2, fg, Align::Center);
+        host.uiHit(box(x, ty, tw, h), id, [this, &host, id] {
+            if (tab_ != id - IdTabStatus) { tab_ = id - IdTabStatus; tabChanged_ = true; host.uiInvalidate(); }
+        });
+    };
+    tab(IdTabStatus, 864, L"状态与操作", tab_ == 0);
+    tab(IdTabRules, 864 + tw + 8, L"进程与规则", tab_ == 1);
+    c.fill(box(864, y + 47, 392, 1), t.line);
 }
 
 float ServicePanel::paintStatus(UiHost& host, float y) {
@@ -363,7 +398,7 @@ float ServicePanel::paintUpdate(UiHost& host, float y) {
     const auto& t = host.uiTheme();
     host.uiSection(y, L"程序版本"); y += 27.4f;
     const bool pending = !pendingPath_.empty();
-    const float h = pending ? 134.f : 112.f;
+    const float h = lerp(112.f, 134.f, host.uiAnim(kIdBase + 94, pending ? 1.f : 0.f, 180));
     c.insetRing(box(864, y, 392, h), 12, t.line, 1);
     const std::wstring current = L"v" + update::text(update::currentVersion());
     if (!pending) {
@@ -395,7 +430,8 @@ float ServicePanel::paintGame(UiHost& host, float y) {
     const auto& t = host.uiTheme();
     host.uiSection(y, L"游戏检测"); y += 27.4f;
     c.insetRing(box(864, y, 392, 132), 12, t.line, 1);
-    const auto label = [&](float ry, const wchar_t* text) { c.text(text, sans(13, 500), 881, ry + 22, t.text); };
+    const bool editable = !busy_;
+    const auto label = [&](float ry, const wchar_t* text) { c.text(text, sans(13, 500), 881, ry + 22, editable ? t.text : t.text3); };
     // Field explanations for the three settings whose meaning is not obvious
     // (b7 review: key constraints like "kills the target only, never the tree"
     // should be readable on the panel, not only in the docs).
@@ -406,25 +442,28 @@ float ServicePanel::paintGame(UiHost& host, float y) {
         // A select-style field: opens the running-process picker (typing a name is still possible there).
         const auto r = box(1239 - 150, y + 6, 150, 32);
         const bool hot = host.uiHovered(IdGame);
-        c.fillRound(r, 8, hot ? t.surface2 : t.surface); c.insetRing(r, 8, hot ? t.text3 : t.line2, 1);
-        c.text(options_.gameProcess, mono(12.5f), r.left + 10, y + 22, t.text, Align::Left, 150 - 40);
+        const bool active = hot && editable;
+        c.fillRound(r, 8, active ? t.surface2 : t.surface); c.insetRing(r, 8, active ? t.text3 : t.line2, 1);
+        c.text(options_.gameProcess, mono(12.5f), r.left + 10, y + 22, editable ? t.text : t.text3, Align::Left, 150 - 40);
         c.icon(Icon::ChevronDown, r.right - 25, y + 14.5f, 15, hot ? t.text : t.text3);
-        host.uiHit(r, IdGame, [this, &host] { openProcessPicker(host, GameProcess); });
+        if (editable) host.uiHit(r, IdGame, [this, &host, r] { openProcessPicker(host, GameProcess, r.top, r.bottom); });
     }
     c.fill(box(865, y + 43.5f, 390, 1), t.line);
     const auto unit = [&](float ry) { c.text(L"秒", sans(12), 1224, ry + 22, t.text3); };
     label(y + 44, L"检测间隔");
-    note(y + 44, L"服务检查游戏是否在运行的频率");
-    host.uiStepper(IdPollDec, IdPollInc, 1074, y + 50, 140, std::to_wstring(options_.pollSeconds),
+    note(y + 44, L"服务检查游戏是否在运行的频率 · 1–60 秒");
+    if (editable) host.uiStepper(IdPollDec, IdPollInc, 1074, y + 50, 140, std::to_wstring(options_.pollSeconds),
         [this, &host] { if (options_.pollSeconds > kMinPollSeconds) { --options_.pollSeconds; changed(host); } },
         [this, &host] { if (options_.pollSeconds < kMaxPollSeconds) { ++options_.pollSeconds; changed(host); } });
+    else c.text(std::to_wstring(options_.pollSeconds), sans(12.5f), 1144, y + 64, t.text3, Align::Center);
     unit(y + 44);
     c.fill(box(865, y + 87.5f, 390, 1), t.line);
     label(y + 88, L"启动后延迟处理");
-    note(y + 88, L"游戏启动后等待该时长再开始限制");
-    host.uiStepper(IdDelayDec, IdDelayInc, 1074, y + 94, 140, std::to_wstring(options_.actionDelaySeconds),
+    note(y + 88, L"游戏启动后等待该时长再开始限制 · 0–3600 秒");
+    if (editable) host.uiStepper(IdDelayDec, IdDelayInc, 1074, y + 94, 140, std::to_wstring(options_.actionDelaySeconds),
         [this, &host] { options_.actionDelaySeconds = options_.actionDelaySeconds >= 10 ? options_.actionDelaySeconds - 10 : 0; changed(host); },
         [this, &host] { options_.actionDelaySeconds = std::min(kMaxActionDelaySeconds, options_.actionDelaySeconds + 10); changed(host); });
+    else c.text(std::to_wstring(options_.actionDelaySeconds), sans(12.5f), 1144, y + 108, t.text3, Align::Center);
     unit(y + 88);
     return y + 132;
 }
@@ -435,31 +474,33 @@ float ServicePanel::paintOptimize(UiHost& host, float y) {
     host.uiSection(y, L"进程优化"); y += 27.4f;
     const float h = 44 + 44 + 60;
     c.insetRing(box(864, y, 392, h), 12, t.line, 1);
-    c.text(L"保持游戏优先级", sans(13, 500), 881, y + 22, t.text);
-    host.uiSwitch(IdPrioritySw, 1203, y + 12, options_.optimizeGamePriority, [this, &host] { options_.optimizeGamePriority = !options_.optimizeGamePriority; changed(host); });
+    const bool editable = !busy_;
+    c.text(L"保持游戏优先级", sans(13, 500), 881, y + 22, editable ? t.text : t.text3);
+    if (editable) host.uiSwitch(IdPrioritySw, 1203, y + 12, options_.optimizeGamePriority, [this, &host] { options_.optimizeGamePriority = !options_.optimizeGamePriority; changed(host); });
     c.fill(box(865, y + 43.5f, 390, 1), t.line);
-    c.setOpacity(options_.optimizeGamePriority ? 1.f : .45f);
-    c.text(L"优先级", sans(13, 500), 881, y + 66, t.text);
+    // Muted semantic colours rather than overall opacity: disabled options stay legible in both themes.
+    const Color priFg = options_.optimizeGamePriority && editable ? t.text : t.text3;
+    c.text(L"优先级", sans(13, 500), 881, y + 66, priFg);
     const float sy = y + 48;
     const auto seg = box(1088, sy, 168 - 17, 36);
-    c.fillRound(seg, 9, t.surface2); c.insetRing(seg, 9, t.line, 1);
+    c.fillRound(seg, 9, options_.optimizeGamePriority ? t.surface2 : t.surface); c.insetRing(seg, 9, t.line, 1);
     // The selected pill slides between the two options.
     const float k = host.uiAnim(kIdBase + 90, options_.aboveNormalPriority ? 1.f : 0.f, 180);
     const auto pill = box(lerp(1091, 1154, k), sy + 3, lerp(60, 82, k), 30);
-    c.shadow(pill, 7, rgb(0, .18f), 1, 2); c.fillRound(pill, 7, t.surface); c.ring(pill, 7, t.line2, 1);
+    Color pillFill = t.surface; if (!options_.optimizeGamePriority) pillFill.a *= .5f;
+    c.fillRound(pill, 7, pillFill); c.ring(pill, 7, t.line2, 1);
     const auto segment = [&](int id, float x, float w, const std::wstring& text, bool selected, bool above) {
         const auto r = box(x, sy + 3, w, 30);
-        c.text(text, sans(12.5f), x + w / 2, sy + 18, selected || host.uiHovered(id) ? t.text : t.text2, Align::Center);
-        if (options_.optimizeGamePriority)
+        c.text(text, sans(12.5f), x + w / 2, sy + 18, selected ? priFg : (options_.optimizeGamePriority ? t.text2 : t.text3), Align::Center);
+        if (options_.optimizeGamePriority && editable)
             host.uiHit(r, id, [this, &host, above] { if (options_.aboveNormalPriority != above) { options_.aboveNormalPriority = above; changed(host); } });
     };
     segment(IdPriorityNormal, 1091, 60, L"正常", !options_.aboveNormalPriority, false);
     segment(IdPriorityAbove, 1154, 82, L"高于正常", options_.aboveNormalPriority, true);
-    c.setOpacity(1.f);
     c.fill(box(865, y + 87.5f, 390, 1), t.line);
-    c.text(L"游戏退出后关闭 DNF 启动器", sans(13, 500), 881, y + 88 + 20, t.text);
+    c.text(L"游戏退出后关闭 DNF 启动器", sans(13, 500), 881, y + 88 + 20, editable ? t.text : t.text3);
     c.text(L"只在游戏运行过并退出 1 分钟后关闭，不影响下载与更新", sans(11.5f), 881, y + 88 + 40, t.text2, Align::Left, 310);
-    host.uiSwitch(IdLauncherSw, 1203, y + 88 + 20, options_.closeLauncherAfterGame, [this, &host] { options_.closeLauncherAfterGame = !options_.closeLauncherAfterGame; changed(host); });
+    if (editable) host.uiSwitch(IdLauncherSw, 1203, y + 88 + 20, options_.closeLauncherAfterGame, [this, &host] { options_.closeLauncherAfterGame = !options_.closeLauncherAfterGame; changed(host); });
     return y + h;
 }
 
@@ -469,6 +510,7 @@ float ServicePanel::paintList(UiHost& host, float y, int index) {
     const auto& text = kLists[index];
     auto& items = list(index);
     const float left = 881, width = 358, fieldW = 150;
+    const bool editable = !busy_;
     // Lay chips out first so the block height is known before anything is drawn.
     struct Chip { float x, y, w; std::wstring label; };
     std::vector<Chip> chips;
@@ -491,7 +533,7 @@ float ServicePanel::paintList(UiHost& host, float y, int index) {
         const auto& chip = chips[i];
         const auto r = box(chip.x, top + chip.y, chip.w, 28);
         c.keyShape(r, 7, t.capTop, t.capSide, 2); c.ring(r, 7, t.line2, 1);
-        c.text(chip.label, mono(12), chip.x + 10, top + chip.y + 13, t.text, Align::Left, chip.w - 35);
+        c.text(fitPath(c, chip.label, mono(12), chip.w - 35), mono(12), chip.x + 10, top + chip.y + 13, editable ? t.text : t.text3, Align::Left, chip.w - 35);
         const auto remove = box(r.right - 23, top + chip.y + 3, 20, 20);
         const int id = IdRemove + index * 100 + int(i);
         if (locked(index, chip.label)) {
@@ -502,23 +544,24 @@ float ServicePanel::paintList(UiHost& host, float y, int index) {
             host.uiHit(remove, IdLocked, [] {});
             continue;
         }
-        if (host.uiHovered(id)) c.fillRound(remove, 5, t.surface3);
-        c.icon(Icon::Close, remove.left + 4, remove.top + 4, 12, host.uiHovered(id) ? t.text : t.text3);
-        host.uiHit(remove, id, [this, &host, index, i] { removeItem(index, i); changed(host); });
+        if (editable && host.uiHovered(id)) c.fillRound(remove, 5, t.surface3);
+        c.icon(Icon::Close, remove.left + 4, remove.top + 4, 12, editable && host.uiHovered(id) ? t.text : t.text3);
+        if (editable) host.uiHit(remove, id, [this, &host, index, i] { removeItem(index, i); changed(host); });
     }
     {
         // Add button: running-process picker for names, file dialog for programs.
         const auto r = box(fieldX, top + fieldY, fieldW, 28);
         const int id = IdAdd + index;
-        const bool hot = host.uiHovered(id);
+        const bool hot = editable && host.uiHovered(id);
         c.strokeRound(D2D1::RectF(r.left + .5f, r.top + .5f, r.right - .5f, r.bottom - .5f), 7, hot ? t.text3 : t.line2, 1, true);
-        const Color fg = hot ? t.text : t.text2;
+        const Color fg = hot ? t.text : (editable ? t.text2 : t.text3);
         const float tw = c.textWidth(text.placeholder, sans(12.5f));
         const float x0 = r.left + (fieldW - tw - 19) / 2;
         c.icon(Icon::Plus, x0, r.top + 6.5f, 15, fg);
         c.text(text.placeholder, sans(12.5f), x0 + 19, r.top + 14, fg);
-        host.uiHit(r, id, [this, &host, index] {
-            if (index == AutoStart) pickProgram(host); else openProcessPicker(host, index);
+        if (editable) host.uiHit(r, id, [this, &host, index, r, count = items.size()] {
+            if (index == AutoStart) pickProgram(host);
+            else openProcessPicker(host, index, r.top, r.bottom, int(count));
         });
     }
     return y + h;
@@ -527,12 +570,15 @@ float ServicePanel::paintList(UiHost& host, float y, int index) {
 float ServicePanel::paint(UiHost& host, float y) {
     auto& c = host.uiCanvas();
     const auto& t = host.uiTheme();
-    y = paintStatus(host, y) + 24;
-    y = paintUpdate(host, y) + 24;
-    y = paintGame(host, y) + 24;
-    y = paintOptimize(host, y) + 24;
-    host.uiSection(y, L"进程列表"); y += 27.4f;
-    for (int i = 0; i < ListCount; ++i) y = paintList(host, y, i) + 12;
+    if (tab_ == 0) {
+        y = paintStatus(host, y) + 24;
+        y = paintUpdate(host, y) + 24;
+        y = paintGame(host, y) + 24;
+    } else {
+        y = paintOptimize(host, y) + 24;
+        host.uiSection(y, L"进程列表"); y += 27.4f;
+        for (int i = 0; i < ListCount; ++i) y = paintList(host, y, i) + 12;
+    }
     y += 8;
     const auto logPath = fs::join(fs::join(fs::directoryOf(executable_), kLogDirectory), kServiceLogName);
     host.uiLink(IdLog, 864, y + 10, L"打开服务日志", [logPath, &host] {

@@ -739,6 +739,7 @@ struct ClientUi::Impl : UiHost {
         drawer = d; menu = overflow = ext = confirmDelete = false; invalidate();
         if (d != Drawer::None) shownDrawer = d;
         if (d == Drawer::Toolbox) toolboxPanel.opened(*this);
+        if (d == Drawer::Service) servicePanel.resetTab();
     }
 
     // ---------------------------------------------------------------- widgets
@@ -1486,14 +1487,29 @@ struct ClientUi::Impl : UiHost {
         canvas.setLayer(contentAlpha, drawerDx, 0.f);
         canvas.fillRound(box(864, 71, 10, 10), 2, head.second);
         canvas.text(head.first, sans(16, 600), 884, 76, t.text);
+        if (d == Drawer::Service) {
+            const auto svc = servicePanel.summary();
+            const Color dot = ServicePanel::toneColor(t, svc.tone);
+            canvas.fillCircle(1006, 76, 4, dot);
+            canvas.text(svc.state, sans(12, 500), 1018, 76, dot);
+        }
         canvas.setLayer(1.f, drawerDx, 0.f);
         iconButton(IdSheetClose, 1232, 60, Icon::Close, [this] { openDrawer(Drawer::None); });
         if (d == Drawer::Combo) toggleSwitch(IdSheetSwitch, 1180, 66, profile.combo, [this] { profile.combo = !profile.combo; changed(); });
         if (d == Drawer::Run) toggleSwitch(IdSheetSwitch, 1180, 66, options.oneKeyRun.enabled, [this] { options.oneKeyRun.enabled = !options.oneKeyRun.enabled; changed(); });
-        canvas.pushClip(body());
+        const bool serviceTabs = d == Drawer::Service;
+        const float navH = serviceTabs ? 48.f : 0.f;
+        if (serviceTabs) {
+            canvas.setLayer(contentAlpha, drawerDx, 0.f);
+            servicePanel.paintTabs(*this, 108);
+            canvas.setLayer(1.f, drawerDx, 0.f);
+        }
+        const auto view = box(841, 108 + navH, 439, 692 - navH);
+        canvas.pushClip(view);
         canvas.setLayer(contentAlpha, drawerDx, (1.f - contentAlpha) * 10.f);
-        clipHits = true; hitClip = body(); // hit() shifts both the area and this clip by hitDx.
-        const float top = 132 - scroll;
+        clipHits = true; hitClip = view; // hit() shifts both the area and this clip by hitDx.
+        if (serviceTabs && servicePanel.consumeTabChange()) resetScroll();
+        const float top = 132 + navH - scroll;
         float bottom = top;
         switch (d) {
         case Drawer::Combo: bottom = paintComboDrawer(top); break;
@@ -1509,7 +1525,17 @@ struct ClientUi::Impl : UiHost {
         canvas.popClip();
         contentHeight = bottom - top + 48;
         // Content that shrank (e.g. a closed combo) pulls the scroll position back smoothly.
-        scrollTarget = std::clamp(scrollTarget, 0.f, std::max(0.f, contentHeight - 692.f));
+        scrollTarget = std::clamp(scrollTarget, 0.f, std::max(0.f, contentHeight - (692.f - navH)));
+        // Thin scroll indicator: shows how much of the drawer is below the fold.
+        if (contentHeight > 692.f - navH + 4.f) {
+            const float trackTop = 114 + navH, trackH = 692 - navH - 12;
+            const float ratio = (692.f - navH) / contentHeight;
+            const float thumbH = std::max(24.f, trackH * ratio);
+            const float maxScroll = std::max(1.f, contentHeight - (692.f - navH));
+            const float thumbY = trackTop + (trackH - thumbH) * std::clamp(scroll / maxScroll, 0.f, 1.f);
+            canvas.fillRound(box(1270, trackTop, 3, trackH), 1.5f, t.line);
+            canvas.fillRound(box(1270, thumbY, 3, thumbH), 1.5f, t.text3);
+        }
         if (d == Drawer::Service) servicePanel.paintOverlay(*this);
         canvas.resetLayer();
         hitDx = drawerDx = 0.f;

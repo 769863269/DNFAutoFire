@@ -30,7 +30,10 @@ public:
     // Non-empty text marks a row as unavailable (e.g. "已添加") and replaces its tag.
     using Status = std::function<std::wstring(const std::wstring& name)>;
 
-    void open(UiHost& host, std::wstring title, std::wstring subtitle, Choose choose, Status status, bool closeOnChoose);
+    // anchorTop/anchorBottom position the compact card near the button that opened it;
+    // added is the current list length shown in the footer (-1 hides the counter).
+    void open(UiHost& host, std::wstring title, std::wstring subtitle, Choose choose, Status status,
+              bool closeOnChoose, float anchorTop = 200.f, float anchorBottom = 232.f, int added = -1);
     void close(UiHost& host);
     bool active() const { return active_; }
     void paint(UiHost& host);          // Overlay over the drawer; call after the drawer content.
@@ -44,12 +47,16 @@ public:
 private:
     void choose(UiHost& host, const std::wstring& name);
     void focusSearch(UiHost& host);
+    void resetScroll(UiHost& host);
     bool active_ = false, closeOnChoose_ = false;
     std::wstring title_, subtitle_, filter_;
     Choose choose_;
     Status status_;
     std::vector<RunningProcess> items_;
-    float scroll_ = 0, contentHeight_ = 0;
+    float scroll_ = 0, scrollTarget_ = 0, contentHeight_ = 0;
+    float cardTop_ = 112.f;
+    int added_ = -1;                   // Count shown in the footer; -1 hides it.
+    unsigned long long lastReload_ = 0;
 };
 
 // Shows the system "open file" dialog for an .exe, starting in folder.

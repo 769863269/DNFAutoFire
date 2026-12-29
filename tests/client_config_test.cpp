@@ -4,6 +4,7 @@
 #include "../native/client_config.h"
 #include "../native/client_input_plan.h"
 #include "../native/json.h"
+#include "../native/win_fs.h"
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -325,7 +326,7 @@ int main(int argc, char** argv) {
             staleProfile.jianZongDelayUs = 200000;
             staleProfile.jianZongDelayMs = 200;
             staleStore.saveProfile(staleProfile);
-            const auto doc = json::parse(read(stale));
+            const auto doc = json::parse(fs::read(stale, 1024 * 1024));
             check(doc.at(L"settings").at(L"oneKeyRun").at(L"guardUs").isNull(), "stale guardUs erased on whole-ms save");
             check(doc.at(L"settings").at(L"oneKeyRun").at(L"pressUs").isNull(), "stale pressUs erased on whole-ms save");
             check(doc.at(L"settings").at(L"oneKeyRun").at(L"guardMs").integer(0, 0, 3600000) == 150, "guardMs keeps whole-ms value");

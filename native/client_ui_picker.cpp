@@ -13,9 +13,9 @@
 namespace dafclient {
 using namespace gfx;
 namespace {
-enum : int { IdScrim = ProcessPicker::kIdBase, IdCard, IdClose, IdSearch, IdRefresh, IdRow = ProcessPicker::kIdBase + 20 };
-constexpr float kLeft = 856, kTop = 124, kWidth = 408, kHeight = 660;
-constexpr float kListTop = 262, kListBottom = kTop + kHeight - 12, kRow = 44;
+enum : int { IdScrim = ProcessPicker::kIdBase, IdCard, IdClose, IdSearch, IdRefresh, IdDone, IdRow = ProcessPicker::kIdBase + 20 };
+constexpr float kLeft = 856, kWidth = 408, kHeight = 430;
+constexpr float kHeaderH = 134, kFooterH = 48, kRow = 44;
 D2D1_RECT_F box(float x, float y, float w, float h) { return D2D1::RectF(x, y, x + w, y + h); }
 std::wstring lower(std::wstring s) { for (auto& c : s) c = wchar_t(towlower(c)); return s; }
 std::wstring trim(std::wstring s) {
@@ -46,16 +46,26 @@ std::vector<RunningProcess> runningProcesses() {
     return result;
 }
 
-void ProcessPicker::reload() { items_ = runningProcesses(); }
+void ProcessPicker::reload() {
+    items_ = runningProcesses();
+    lastReload_ = GetTickCount64();
+}
 
-void ProcessPicker::open(UiHost& host, std::wstring title, std::wstring subtitle, Choose choose, Status status, bool closeOnChoose) {
+void ProcessPicker::open(UiHost& host, std::wstring title, std::wstring subtitle, Choose choose, Status status,
+                         bool closeOnChoose, float anchorTop, float anchorBottom, int added) {
     title_ = std::move(title); subtitle_ = std::move(subtitle);
     choose_ = std::move(choose); status_ = std::move(status);
-    closeOnChoose_ = closeOnChoose; filter_.clear(); scroll_ = 0;
+    closeOnChoose_ = closeOnChoose; filter_.clear(); added_ = added;
+    cardTop_ = std::clamp(std::min(anchorTop, anchorBottom) - kHeight + 28.f, 112.f, 800.f - kHeight - 12.f);
+    resetScroll(host);
     reload();
     active_ = true;
     focusSearch(host); // Typing starts filtering at once.
     host.uiInvalidate();
+}
+void ProcessPicker::resetScroll(UiHost& host) {
+    scroll_ = scrollTarget_ = 0.f;
+    host.uiAnim(kIdBase + 30, 0.f, 0.f); // Settle the scroll animation immediately.
 }
 void ProcessPicker::focusSearch(UiHost& host) {
     host.uiFocusText(IdSearch,
@@ -65,7 +75,7 @@ void ProcessPicker::focusSearch(UiHost& host) {
 void ProcessPicker::close(UiHost& host) {
     if (!active_) return;
     // Rows stay until the fade-out has finished; they are reloaded on the next open.
-    active_ = false; choose_ = {}; status_ = {};
+    active_ = false; choose_ = {}; status_ = {}; added_ = -1;
     host.uiCancelText();
     host.uiInvalidate();
 }
@@ -80,6 +90,7 @@ std::vector<const RunningProcess*> ProcessPicker::visible() const {
 void ProcessPicker::choose(UiHost& host, const std::wstring& name) {
     auto callback = choose_;
     if (callback) callback(name);
+    if (added_ >= 0) ++added_;
     if (closeOnChoose_) close(host); else host.uiInvalidate();
 }
 bool ProcessPicker::submit(UiHost& host, const std::wstring& raw) {
@@ -90,7 +101,7 @@ bool ProcessPicker::submit(UiHost& host, const std::wstring& raw) {
     for (const auto* row : visible()) if (!status_ || status_(row->name).empty()) selectable.push_back(row);
     const bool exact = std::any_of(selectable.begin(), selectable.end(), [&](const RunningProcess* r) { return lower(r->name) == lower(text); });
     const std::wstring name = selectable.size() == 1 && !exact ? selectable.front()->name : text;
-    filter_.clear(); scroll_ = 0;
+    filter_.clear(); resetScroll(host);
     choose(host, name);
     if (active_) focusSearch(host); // Keep typing to add the next one.
     return true;
@@ -98,8 +109,9 @@ bool ProcessPicker::submit(UiHost& host, const std::wstring& raw) {
 bool ProcessPicker::wheel(float notches) {
     if (!active_) return false;
     if (notches == 0) return true;
-    const float maxScroll = std::max(0.f, contentHeight_ - (kListBottom - kListTop));
-    scroll_ = std::clamp(scroll_ - notches * kRow * 2, 0.f, maxScroll);
+    const float listH = kHeight - kHeaderH - kFooterH - 4;
+    const float maxScroll = std::max(0.f, contentHeight_ - listH);
+    scrollTarget_ = std::clamp(scrollTarget_ - notches * kRow * 2, 0.f, maxScroll);
     return true;
 }
 
@@ -116,21 +128,26 @@ void ProcessPicker::paint(UiHost& host) {
     c.fill(body, t.scrim);
     host.uiHit(body, IdScrim, [this, &host] { close(host); });
     host.uiLayer(a, (1.f - a) * 16.f);
-    const auto card = box(kLeft, kTop, kWidth, kHeight);
+    const float top = cardTop_;
+    const float listTop = top + kHeaderH, listBottom = top + kHeight - kFooterH - 4;
+    const auto card = box(kLeft, top, kWidth, kHeight);
     c.shadow(card, 12, t.shadow, 24, 64);
     c.fillRound(card, 12, t.surface); c.insetRing(card, 12, t.line2, 1);
     host.uiHit(card, IdCard, [] {});
 
-    c.text(title_, sans(15, 600), kLeft + 16, kTop + 26, t.text);
-    c.text(subtitle_, sans(12), kLeft + 16, kTop + 48, t.text2, Align::Left, kWidth - 64);
-    const auto closeBox = box(kLeft + kWidth - 44, kTop + 12, 32, 32);
+    c.text(title_, sans(15, 600), kLeft + 16, top + 26, t.text);
+    c.text(subtitle_, sans(12), kLeft + 16, top + 48, t.text2, Align::Left, kWidth - 64);
+    const auto closeBox = box(kLeft + kWidth - 44, top + 12, 32, 32);
     if (host.uiHovered(IdClose)) c.fillRound(closeBox, 8, t.surface3);
     c.icon(Icon::Close, closeBox.left + 8.5f, closeBox.top + 8.5f, 15, host.uiHovered(IdClose) ? t.text : t.text2);
     host.uiHit(closeBox, IdClose, [this, &host] { close(host); });
 
-    host.uiTextField(IdSearch, box(kLeft + 16, kTop + 66, kWidth - 32, 34), filter_, L"搜索进程，或输入进程名后按回车添加",
+    host.uiTextField(IdSearch, box(kLeft + 16, top + 66, kWidth - 32, 34), filter_, L"搜索进程，或输入进程名后按回车添加",
         [this, &host](const std::wstring& text, bool submitted) { if (submitted) submit(host, text); },
         [this, &host](const std::wstring& text) { setFilter(trim(text)); host.uiInvalidate(); });
+
+    // Refresh the process list quietly while the picker stays open.
+    if (active_ && GetTickCount64() - lastReload_ > 15000) { reload(); host.uiInvalidate(); }
 
     const auto rows = visible();
     std::vector<const RunningProcess*> selectable;
@@ -138,50 +155,75 @@ void ProcessPicker::paint(UiHost& host) {
     const bool exact = std::any_of(selectable.begin(), selectable.end(), [&](const RunningProcess* r) { return lower(r->name) == lower(filter_); });
     const std::wstring target = selectable.size() == 1 && !exact ? selectable.front()->name : filter_;
     const std::wstring summary = filter_.empty() ? L"正在运行 " + std::to_wstring(items_.size()) + L" 个程序 · 标“后台”的是服务进程"
-                                                 : L"匹配 " + std::to_wstring(rows.size()) + L" 个 · 回车添加 " + target;
-    c.text(summary, sans(11.5f), kLeft + 16, kTop + 122, t.text3, Align::Left, kWidth - 90);
+                                                  : L"匹配 " + std::to_wstring(rows.size()) + L" 个 · 回车添加 " + target;
+    c.text(summary, sans(11.5f), kLeft + 16, top + 122, t.text3, Align::Left, kWidth - 118);
     const Font refreshFont = sans(12);
     const float rw = c.textWidth(L"刷新", refreshFont);
-    const auto refreshBox = box(kLeft + kWidth - 16 - rw - 8, kTop + 110, rw + 8, 24);
-    c.text(L"刷新", refreshFont, refreshBox.left + 4, kTop + 122, host.uiHovered(IdRefresh) ? t.text : t.text2);
+    const bool refreshHot = host.uiHovered(IdRefresh);
+    const auto refreshBox = box(kLeft + kWidth - 16 - rw - 20, top + 110, rw + 28, 24);
+    if (refreshHot) c.fillRound(refreshBox, 6, t.surface3);
+    c.icon(Icon::Refresh, refreshBox.left + 6, refreshBox.top + 5, 14, refreshHot ? t.text : t.text2);
+    c.text(L"刷新", refreshFont, refreshBox.left + 22, top + 122, refreshHot ? t.text : t.text2);
     host.uiHit(refreshBox, IdRefresh, [this, &host] { reload(); host.uiInvalidate(); });
 
-    const auto list = D2D1::RectF(kLeft + 8, kListTop, kLeft + kWidth - 8, kListBottom);
+    const auto list = D2D1::RectF(kLeft + 8, listTop, kLeft + kWidth - 8, listBottom);
     contentHeight_ = rows.size() * kRow;
-    scroll_ = std::clamp(scroll_, 0.f, std::max(0.f, contentHeight_ - (list.bottom - list.top)));
+    scrollTarget_ = std::clamp(scrollTarget_, 0.f, std::max(0.f, contentHeight_ - (list.bottom - list.top)));
+    scroll_ = std::clamp(host.uiAnim(kIdBase + 30, scrollTarget_, 180), 0.f,
+                         std::max(0.f, contentHeight_ - (list.bottom - list.top)));
     c.fill(D2D1::RectF(list.left + 8, list.top - 1, list.right - 8, list.top), t.line);
     if (rows.empty()) {
         c.text(filter_.empty() ? L"没有读取到进程" : L"没有匹配的进程，按回车直接添加输入的名称", sans(12.5f),
             (list.left + list.right) / 2, list.top + 48, t.text3, Align::Center);
-        return;
     }
-    c.pushClip(list);
-    const int first = int(scroll_ / kRow);
-    for (int i = first; i < int(rows.size()); ++i) {
-        const float y = list.top + i * kRow - scroll_;
-        if (y >= list.bottom) break;
-        const auto& row = *rows[size_t(i)];
-        const std::wstring status = status_ ? status_(row.name) : L"";
-        const bool available = status.empty();
-        const int id = IdRow + i;
-        const auto r = box(list.left, y + 2, list.right - list.left, kRow - 4);
-        if (available && host.uiHovered(id)) c.fillRound(r, 8, t.surface2);
-        c.setOpacity(available ? 1.f : .45f);
-        const std::wstring tag = !available ? status
-            : (row.background ? L"后台" : L"") + std::wstring(row.count > 1 ? (row.background ? L" · ×" : L"×") + std::to_wstring(row.count) : L"");
-        const float tagW = tag.empty() ? 0 : c.textWidth(tag, sans(11.5f)) + 12;
-        c.text(row.name, mono(12.5f), r.left + 12, y + 15, t.text, Align::Left, r.right - r.left - 24 - tagW);
-        c.text(row.path.empty() ? L"路径不可读取" : row.path, sans(11), r.left + 12, y + 31, t.text3, Align::Left, r.right - r.left - 24 - tagW);
-        if (!tag.empty()) c.text(tag, sans(11.5f), r.right - 12, y + kRow / 2, available ? t.text3 : t.accentText, Align::Right);
-        c.setOpacity(1.f);
-        // Hit areas are limited to the visible part of the list.
-        const auto area = D2D1::RectF(r.left, std::max(r.top, list.top), r.right, std::min(r.bottom, list.bottom));
-        if (available && area.bottom > area.top) {
-            const std::wstring name = row.name;
-            host.uiHit(area, id, [this, &host, name] { choose(host, name); });
+    else {
+        c.pushClip(list);
+        const int first = int(scroll_ / kRow);
+        for (int i = first; i < int(rows.size()); ++i) {
+            const float y = list.top + i * kRow - scroll_;
+            if (y >= list.bottom) break;
+            const auto& row = *rows[size_t(i)];
+            const std::wstring status = status_ ? status_(row.name) : L"";
+            const bool available = status.empty();
+            const int id = IdRow + i;
+            const auto r = box(list.left, y + 2, list.right - list.left, kRow - 4);
+            if (available && host.uiHovered(id)) c.fillRound(r, 8, t.surface2);
+            // Disabled rows use muted text colours instead of overall opacity so
+            // "已添加" / "游戏进程" stay readable in both themes.
+            const std::wstring tag = !available ? status
+                : (row.background ? L"后台" : L"") + std::wstring(row.count > 1 ? (row.background ? L" · ×" : L"×") + std::to_wstring(row.count) : L"");
+            const float tagW = tag.empty() ? 0 : c.textWidth(tag, sans(11.5f)) + 12;
+            Color pathColor = t.text3; if (!available) pathColor.a *= .75f;
+            c.text(row.name, mono(12.5f), r.left + 12, y + 15, available ? t.text : t.text3, Align::Left, r.right - r.left - 24 - tagW);
+            c.text(row.path.empty() ? L"路径不可读取" : row.path, sans(11), r.left + 12, y + 31, pathColor, Align::Left, r.right - r.left - 24 - tagW);
+            if (!tag.empty()) c.text(tag, sans(11.5f), r.right - 12, y + kRow / 2, available ? t.text3 : t.accentText, Align::Right);
+            // Hit areas are limited to the visible part of the list.
+            const auto area = D2D1::RectF(r.left, std::max(r.top, list.top), r.right, std::min(r.bottom, list.bottom));
+            if (available && area.bottom > area.top) {
+                const std::wstring name = row.name;
+                host.uiHit(area, id, [this, &host, name] { choose(host, name); });
+            }
         }
+        c.popClip();
     }
-    c.popClip();
+    // Footer: makes multi-select finish explicit and shows how many entries were added.
+    const float footY = top + kHeight - kFooterH;
+    c.fill(box(kLeft + 8, footY, kWidth - 16, 1), t.line);
+    const std::wstring footText = added_ < 0 ? L"单击进程即可选择"
+        : L"已添加 " + std::to_wstring(added_) + L" 项 · 可继续选择";
+    c.text(footText, sans(12), kLeft + 16, footY + kFooterH / 2, t.text3);
+    const auto doneLabel = closeOnChoose_ ? L"取消" : L"完成";
+    const float doneW = c.textWidth(doneLabel, sans(13, 500)) + 28;
+    const bool doneHot = host.uiHovered(IdDone);
+    const auto doneBox = box(kLeft + kWidth - 16 - doneW, footY + (kFooterH - 30) / 2, doneW, 30);
+    if (doneHot) {
+        c.fillRound(doneBox, 8, mix(t.accent, mix(t.accent, t.onAccent, .12f), 1.f));
+        c.text(doneLabel, sans(13, 500), doneBox.left + doneW / 2, doneBox.top + 15, t.onAccent, Align::Center);
+    } else {
+        c.fillRound(doneBox, 8, t.surface2); c.insetRing(doneBox, 8, t.line2, 1);
+        c.text(doneLabel, sans(13, 500), doneBox.left + doneW / 2, doneBox.top + 15, t.text, Align::Center);
+    }
+    host.uiHit(doneBox, IdDone, [this, &host] { close(host); });
 }
 
 std::wstring pickProgramFile(HWND owner, const std::wstring& folder, const std::wstring& title) {
