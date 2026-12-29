@@ -32,9 +32,10 @@ std::wstring errorText(DWORD code) {
 }
 Result fail(DWORD code, const std::wstring& what) { return {false, code ? what + L"：" + errorText(code) : what}; }
 bool hardenServiceAcl(SC_HANDLE service) {
-    // SYSTEM and Administrators keep full control; Authenticated Users may only
-    // query the service. A protected DACL stops loosened system/sandbox defaults
-    // from letting a normal user repoint the LocalSystem service's ImagePath.
+    // Best-effort on install/update only: SYSTEM and Administrators keep full
+    // control and Authenticated Users may only query the service, but an EDR,
+    // group policy or administrator's custom ACE must not block installation or
+    // be overwritten on every service start.
     PSECURITY_DESCRIPTOR descriptor = nullptr;
     const wchar_t* sddl = L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;CCLCSWLOCRRC;;;AU)";
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &descriptor, nullptr)) return false;
@@ -206,22 +207,22 @@ Result install(const std::wstring& executable) {
     SC_ACTION actions[3] = {{SC_ACTION_RESTART, 5000}, {SC_ACTION_RESTART, 30000}, {SC_ACTION_NONE, 0}};
     SERVICE_FAILURE_ACTIONSW failure{}; failure.dwResetPeriod = 86400; failure.cActions = 3; failure.lpsaActions = actions;
     ChangeServiceConfig2W(service.h, SERVICE_CONFIG_FAILURE_ACTIONS, &failure);
-    if (!hardenServiceAcl(service.h)) return fail(GetLastError(), L"服务权限加固失败");
+    const bool hardened = hardenServiceAcl(service.h);
     const auto started = startAndWait(service.h);
     if (!started.ok) return {false, L"服务已安装，但" + started.message};
+    if (!hardened) return {true, L"服务已安装并启动，开机后自动运行（已保留计算机上现有的服务权限策略，未覆盖自定义 ACE）"};
     return {true, L"服务已安装并启动，开机后自动运行"};
 }
 
 bool refreshLabels() {
     ScHandle scm = manager(SC_MANAGER_CONNECT);
-    ScHandle service(scm ? OpenServiceW(scm.h, kServiceName, SERVICE_CHANGE_CONFIG | WRITE_DAC) : nullptr);
+    ScHandle service(scm ? OpenServiceW(scm.h, kServiceName, SERVICE_CHANGE_CONFIG) : nullptr);
     if (!service) return false;
     wchar_t description[512]; wcscpy_s(description, kServiceDescription);
     SERVICE_DESCRIPTIONW text{description};
     const bool named = ChangeServiceConfigW(service.h, SERVICE_NO_CHANGE, SERVICE_NO_CHANGE, SERVICE_NO_CHANGE,
         nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kServiceDisplayName) != FALSE;
-    return ChangeServiceConfig2W(service.h, SERVICE_CONFIG_DESCRIPTION, &text) != FALSE && named &&
-        hardenServiceAcl(service.h);
+    return ChangeServiceConfig2W(service.h, SERVICE_CONFIG_DESCRIPTION, &text) != FALSE && named;
 }
 
 Result start() {

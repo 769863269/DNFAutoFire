@@ -112,11 +112,12 @@ bool samePath(const std::wstring& a, const std::wstring& b) {
     return lower(fullPath(a)) == lower(fullPath(b));
 }
 
-bool sharedSecurity(SECURITY_ATTRIBUTES& attributes, bool allowUsersSync) {
+bool sharedSecurity(SECURITY_ATTRIBUTES& attributes, bool allowUsersSync, bool allowUsersModify) {
     attributes = {}; attributes.nLength = sizeof(attributes);
     PSECURITY_DESCRIPTOR descriptor = nullptr;
-    const wchar_t* sddl = allowUsersSync ? L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x00100000;;;AU)" : L"D:(A;;GA;;;SY)(A;;GA;;;BA)";
-    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &descriptor, nullptr)) return false;
+    std::wstring sddl = L"D:(A;;GA;;;SY)(A;;GA;;;BA)";
+    if (allowUsersSync) sddl += allowUsersModify ? L"(A;;0x00100001;;;AU)" : L"(A;;0x00100000;;;AU)";
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, &descriptor, nullptr)) return false;
     attributes.lpSecurityDescriptor = descriptor;
     return true;
 }
@@ -124,10 +125,10 @@ void freeSharedSecurity(SECURITY_ATTRIBUTES& attributes) {
     if (attributes.lpSecurityDescriptor) LocalFree(attributes.lpSecurityDescriptor);
     attributes.lpSecurityDescriptor = nullptr;
 }
-bool enforceSharedAcl(HANDLE handle, bool allowUsersSync) {
+bool enforceSharedAcl(HANDLE handle, bool allowUsersSync, bool allowUsersModify) {
     if (!handle) return false;
     SECURITY_ATTRIBUTES attributes{};
-    if (!sharedSecurity(attributes, allowUsersSync)) return false;
+    if (!sharedSecurity(attributes, allowUsersSync, allowUsersModify)) return false;
     PACL dacl = nullptr; BOOL present = FALSE, def = FALSE;
     const bool ok = GetSecurityDescriptorDacl(attributes.lpSecurityDescriptor, &present, &dacl, &def) && present && dacl &&
         SetSecurityInfo(handle, SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
@@ -138,19 +139,36 @@ bool enforceSharedAcl(HANDLE handle, bool allowUsersSync) {
 
 ConfigLock::ConfigLock() {
     SECURITY_ATTRIBUTES security{};
-    const bool secured = sharedSecurity(security);
+    const bool secured = sharedSecurity(security, true, true);
     // No Local\ fallback: it is per-session, so the service and the client would
     // each get their own mutex and the cross-process merge guarantee disappears.
-    usable_ = secured;
-    mutex_ = CreateMutexExW(secured ? &security : nullptr, (std::wstring(L"Global\\") + kConfigLock).c_str(), 0, WRITE_DAC | SYNCHRONIZE);
+    const std::wstring name = std::wstring(L"Global\\") + kConfigLock;
+    constexpr DWORD kCreateAccess = WRITE_DAC | MUTEX_MODIFY_STATE | SYNCHRONIZE;
+    mutex_ = CreateMutexExW(secured ? &security : nullptr, name.c_str(), 0, kCreateAccess);
     freeSharedSecurity(security);
-    if (!mutex_) return;
-    if (!enforceSharedAcl(mutex_, true)) { CloseHandle(mutex_); mutex_ = nullptr; return; }
+    if (!mutex_) {
+        // A non-elevated caller's UAC filtered token lacks WRITE_DAC on the
+        // existing Global mutex. Open with the hardened DACL installed at
+        // creation instead of failing every config write.
+        if (GetLastError() == ERROR_ACCESS_DENIED) {
+            mutex_ = OpenMutexW(MUTEX_MODIFY_STATE | SYNCHRONIZE, FALSE, name.c_str());
+            canRelease_ = mutex_ != nullptr;
+            if (!mutex_) mutex_ = OpenMutexW(SYNCHRONIZE, FALSE, name.c_str());
+        }
+        if (!mutex_) return;
+    } else {
+        canRelease_ = true;
+        // A custom SECURITY_ATTRIBUTES DACL only applies when creating a new
+        // object; enforce it on an existing object our token can write to.
+        if (!enforceSharedAcl(mutex_, true, true)) { CloseHandle(mutex_); mutex_ = nullptr; canRelease_ = false; return; }
+    }
     const DWORD wait = WaitForSingleObject(mutex_, 10000);
     owned_ = wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED;
 }
 ConfigLock::~ConfigLock() {
-    if (owned_) ReleaseMutex(mutex_);
+    // Without MUTEX_MODIFY_STATE, closing the handle releases ownership as an
+    // abandoned mutex; Store re-reads under the lock so that state is safe.
+    if (owned_ && canRelease_) ReleaseMutex(mutex_);
     if (mutex_) CloseHandle(mutex_);
 }
 

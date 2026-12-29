@@ -508,8 +508,11 @@ struct ClientUi::Impl : UiHost {
         return true;
     }
     void setTiming(std::uint64_t down, std::uint64_t up) {
-        profile.downUs = (std::max)(down, std::uint64_t{1});
-        profile.upUs = (std::max)(up, std::uint64_t{1});
+        // The UI never steps below 1ms (as in the original millisecond-only UI);
+        // sub-millisecond values can still be imported from config, but a stepper
+        // click must never turn 7+7ms into 0.001ms.
+        profile.downUs = (std::max)(down, std::uint64_t{1000});
+        profile.upUs = (std::max)(up, std::uint64_t{1000});
         profile.downMs = std::max<unsigned>(unsigned(profile.downUs / 1000), 1);
         profile.upMs = std::max<unsigned>(unsigned(profile.upUs / 1000), 1);
         changed();
@@ -1319,20 +1322,11 @@ struct ClientUi::Impl : UiHost {
             const bool fastDown = profile.down() < kDefaultFireMs * 1000ULL, fastUp = profile.up() < kDefaultFireMs * 1000ULL;
             canvas.text(fastDown ? L"按下 ms · 偏快" : L"按下 ms", sans(11.5f), cx, 659.5f, fastDown ? t.combo : t.text2);
             canvas.text(fastUp ? L"抬起 ms · 偏快" : L"抬起 ms", sans(11.5f), cx + 130, 659.5f, fastUp ? t.combo : t.text2);
-            const auto nudgeDown = [this](std::uint64_t& v, int dir) {
-                const std::uint64_t base = v ? v : profile.down();
-                if (dir < 0) v = base > kUsPerClick ? base - kUsPerClick : 1;
-                else v = increaseTimingUs(base, kUsPerClick);
-            };
-            const auto downStep = [this, nudgeDown] {
-                std::uint64_t v = profile.downUs; nudgeDown(v, -1); setTiming(v, profile.up());
-            };
-            const auto upStep = [this, nudgeDown] {
-                std::uint64_t v = profile.downUs; nudgeDown(v, +1); setTiming(v, profile.up());
-            };
+            const auto downStep = [this] { setTiming(stepTimingUs(profile.downUs, profile.downMs, -1, kUsPerClick), profile.up()); };
+            const auto upStep = [this] { setTiming(stepTimingUs(profile.downUs, profile.downMs, +1, kUsPerClick), profile.up()); };
             stepper(IdDownDec, IdDownInc, cx, 673, 120, formatMs(profile.down()), downStep, upStep, fastDown);
-            const auto upDec = [this] { std::uint64_t v = profile.upUs; v = v > kUsPerClick ? v - kUsPerClick : 1; setTiming(profile.downUs, v); };
-            const auto upInc = [this] { std::uint64_t v = profile.upUs; v = increaseTimingUs(v, kUsPerClick); setTiming(profile.downUs, v); };
+            const auto upDec = [this] { setTiming(profile.down(), stepTimingUs(profile.upUs, profile.upMs, -1, kUsPerClick)); };
+            const auto upInc = [this] { setTiming(profile.down(), stepTimingUs(profile.upUs, profile.upMs, +1, kUsPerClick)); };
             stepper(IdUpDec, IdUpInc, cx + 130, 673, 120, formatMs(profile.up()), upDec, upInc, fastUp);
         }
         // 2. Class aids.
@@ -1682,13 +1676,13 @@ struct ClientUi::Impl : UiHost {
             canvas.text(label, sans(13), 864, y + 16, t.text);
             if (low) canvas.text(inline_, sans(12), 864 + canvas.textWidth(label, sans(13)) + 12, y + 16, t.combo);
             const auto set = [this, fine, whole, advisory, hint](std::uint64_t v) {
-                options.oneKeyRun.*fine = (std::max)(v, std::uint64_t{1});
+                options.oneKeyRun.*fine = (std::max)(v, std::uint64_t{1000});
                 options.oneKeyRun.*whole = std::max<unsigned>(unsigned(options.oneKeyRun.*fine / 1000), 1);
                 changed();
                 if (advisory && options.oneKeyRun.*fine < advisory * 1000ULL && hint) showHint(hint());
             };
             stepper(dec, inc, 1084, y, 140, formatMs(value),
-                [set, value, coarseStep] { set(value > coarseStep * 1000ULL ? value - coarseStep * 1000ULL : 1); },
+                [set, value, coarseStep] { set(value > coarseStep * 1000ULL ? value - coarseStep * 1000ULL : 1000); },
                 [set, value, coarseStep] { set(increaseTimingUs(value, coarseStep * 1000ULL)); }, low);
             canvas.text(L"ms", sans(12), 1236, y + 16, t.text3);
             y += 42;
@@ -1991,7 +1985,10 @@ struct ClientUi::Impl : UiHost {
     // ---------------------------------------------------------------- quick switch
     void invalidateQuick() { if (quick) InvalidateRect(quick, nullptr, FALSE); }
     float quickHeight() const {
-        const size_t rows = std::min<size_t>(quickShown.empty() ? names.size() : quickShown.size(), 8);
+        // quickShown is the visible row list (all names when the filter is empty);
+        // falling back to names.size() on a no-match filter would reserve rows
+        // that paintQuick never draws.
+        const size_t rows = std::min<size_t>(quickShown.size(), 8);
         return 52 + 10 + rows * 50.f - 4 + 10 + 46;
     }
     void paintQuick() {
@@ -2011,13 +2008,15 @@ struct ClientUi::Impl : UiHost {
         quickCanvas.text(query, sans(11.5f), 18, 44, quickFilter.empty() ? t.text3 : t.text);
         quickCanvas.fill(box(0, 52, w, 1), t.line);
         const size_t rows = std::min<size_t>(quickShown.size(), 8);
-        {
+        if (!quickShown.empty()) {
             // The selection glides between rows as ↑ / ↓ are pressed.
             const float sy = auxMotion.value(AnimQuickSel, 62 + float(quickSel - quickScroll) * 50.f, 130);
             const auto rr = box(10, sy, 340, 46);
             quickCanvas.pushClip(box(0, 53, w, h - 46 - 53));
             quickCanvas.fillRound(rr, 10, t.surface2); quickCanvas.ring(rr, 10, t.accent, 1.5f);
             quickCanvas.popClip();
+        } else {
+            quickCanvas.text(L"没有匹配的方案", sans(13), 18, 78, t.text3);
         }
         for (size_t r = 0; r < rows; ++r) {
             const size_t i = r + size_t(quickScroll);

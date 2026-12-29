@@ -34,29 +34,30 @@ bool samePath(const std::wstring& a, const std::wstring& b); // Case-insensitive
 // Machine-wide lock serialising config.json writers (client, service, migration).
 // A global-namespace failure is fatal for callers that mutate: a session-local
 // fallback would give the service (session 0) and the client different mutexes.
-// The DACL is enforced both at creation and immediately afterwards, because
-// Windows applies a custom SECURITY_ATTRIBUTES DACL only when the object is new.
+// If the caller cannot open the existing mutex with WRITE_DAC (UAC filtered
+// token), the hardened DACL installed at creation is trusted instead.
 class ConfigLock {
 public:
     ConfigLock();
     ~ConfigLock();
     ConfigLock(const ConfigLock&) = delete;
     ConfigLock& operator=(const ConfigLock&) = delete;
-    // False when the global mutex is unavailable, the wait timed out or was
-    // abandoned in a state that cannot be trusted; mutating callers must abort.
+    // False when the global mutex is unavailable or the wait timed out;
+    // mutating callers must abort.
     bool owned() const { return owned_; }
 private:
     HANDLE mutex_ = nullptr;
-    bool owned_ = false, usable_ = false;
+    bool owned_ = false, canRelease_ = false;
 };
 
 // SDDL granting SYSTEM and Administrators full access and authenticated users
-// SYNCHRONIZE, so the LocalSystem service and the elevated client share objects.
-bool sharedSecurity(SECURITY_ATTRIBUTES& attributes, bool allowUsersSync = true);
+// SYNCHRONIZE (optionally MUTEX_MODIFY_STATE for locks that call ReleaseMutex),
+// so the LocalSystem service and the elevated client share objects.
+bool sharedSecurity(SECURITY_ATTRIBUTES& attributes, bool allowUsersSync = true, bool allowUsersModify = false);
 void freeSharedSecurity(SECURITY_ATTRIBUTES& attributes);
 // Re-applies the same shared DACL to an already created Global\ kernel object.
 // Requires WRITE_DAC on the handle; fails closed if the object's DACL cannot be
 // enforced (e.g. a pre-existing object created by another principal).
-bool enforceSharedAcl(HANDLE handle, bool allowUsersSync = true);
+bool enforceSharedAcl(HANDLE handle, bool allowUsersSync = true, bool allowUsersModify = false);
 
 } // namespace dafclient::fs

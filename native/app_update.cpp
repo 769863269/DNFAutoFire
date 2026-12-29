@@ -434,13 +434,14 @@ Outcome replace(const std::wstring& sourceRaw, const std::wstring& targetRaw, co
     const auto staged = target + L".update-" + suffix + L".tmp";
     const auto old = target + L".old-" + suffix;
     const bool copied = CopyFileW(source.c_str(), staged.c_str(), FALSE);
+    // Capture the write error before any cleanup or SCM call can overwrite it.
+    const DWORD copyError = copied ? 0 : GetLastError();
     if (!copied || !sameContent(source, staged)) {
         DeleteFileW(staged.c_str()); restoreService();
         // Report the failing step itself: a stale code from sameContent's reads
         // would misattribute a content mismatch to an unrelated write error.
         if (!copied) {
-            const DWORD error = GetLastError();
-            return failure(out, L"无法在程序目录写入新版本：" + errorText(error ? error : ERROR_WRITE_FAULT) + L"，未作任何更改");
+            return failure(out, L"无法在程序目录写入新版本：" + errorText(copyError ? copyError : ERROR_WRITE_FAULT) + L"，未作任何更改");
         }
         return failure(out, L"无法在程序目录写入新版本（替换后内容校验不一致），未作任何更改");
     }

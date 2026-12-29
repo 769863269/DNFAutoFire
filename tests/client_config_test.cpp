@@ -305,6 +305,44 @@ int main(int argc, char** argv) {
             }
             std::cout << "Live configuration loaded read-only; " << buildRules(p,s).size() << " output rules.\n";
         }
+        {
+            // Stale sub-millisecond fields must be erased when timing becomes
+            // whole milliseconds again, otherwise load* keeps preferring them.
+            const auto stale = std::filesystem::absolute(L"build/client-config-stale-" + std::to_wstring(GetCurrentProcessId()) + L".json").wstring();
+            {
+                std::ofstream f(std::filesystem::path(stale), std::ios::binary);
+                f << "{\"settings\":{\"oneKeyRun\":{\"guardMs\":150,\"guardUs\":7500,\"pressUs\":7500}},"
+                     "\"profiles\":[{\"name\":\"Old\",\"keys\":[\"W\"],\"jianZong\":{\"delayMs\":200,\"delayUs\":7500}}]}";
+            }
+            Store staleStore(stale);
+            auto staleSettings = staleStore.loadSettings();
+            staleSettings.oneKeyRun.guardUs = 150000;
+            staleSettings.oneKeyRun.guardMs = 150;
+            staleSettings.oneKeyRun.pressUs = 30000;
+            staleSettings.oneKeyRun.pressMs = 30;
+            staleStore.saveSettings(staleSettings);
+            auto staleProfile = staleStore.loadProfile(L"Old");
+            staleProfile.jianZongDelayUs = 200000;
+            staleProfile.jianZongDelayMs = 200;
+            staleStore.saveProfile(staleProfile);
+            const auto doc = json::parse(read(stale));
+            check(doc.at(L"settings").at(L"oneKeyRun").at(L"guardUs").isNull(), "stale guardUs erased on whole-ms save");
+            check(doc.at(L"settings").at(L"oneKeyRun").at(L"pressUs").isNull(), "stale pressUs erased on whole-ms save");
+            check(doc.at(L"settings").at(L"oneKeyRun").at(L"guardMs").integer(0, 0, 3600000) == 150, "guardMs keeps whole-ms value");
+            check(doc.at(L"profiles").items()[0].at(L"jianZong").at(L"delayUs").isNull(), "stale jianZong delayUs erased on whole-ms save");
+            check(staleStore.loadSettings().oneKeyRun.guard() == 150000, "whole-ms guard survives reload");
+            check(staleStore.loadProfile(L"Old").jianZongDelay() == 200000, "whole-ms jianZong delay survives reload");
+            DeleteFileW(stale.c_str());
+        }
+        // The Global config lock must be acquirable both by the creator and by a
+        // second handle in the same process (a single non-elevated caller must
+        // not be blocked from writing config by a missing WRITE_DAC right).
+        {
+            fs::ConfigLock first;
+            check(first.owned(), "global config lock acquired");
+            fs::ConfigLock second;
+            check(second.owned(), "global config lock is reentrant for a second handle");
+        }
         std::cout << "PASS: " << checks << " native configuration compatibility checks.\n";
         return 0;
     } catch (const std::exception& error) { std::cerr << "FAIL: " << error.what() << '\n'; return 1; }

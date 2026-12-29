@@ -316,7 +316,18 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         }
         if (updated && waitPid) {
             // The previous client (which started this update) still holds the single-instance lock.
-            if (HANDLE previous = OpenProcess(SYNCHRONIZE, FALSE, waitPid)) { WaitForSingleObject(previous, 10000); CloseHandle(previous); }
+            // Its shutdown path can take ~16s (5s+5s controller + 3s+3s AF_Stop), so keep the
+            // original 30s grace; a shorter timeout left no client window and no cleanup.
+            if (HANDLE previous = OpenProcess(SYNCHRONIZE, FALSE, waitPid)) {
+                const DWORD wait = WaitForSingleObject(previous, 30000);
+                CloseHandle(previous);
+                if (wait == WAIT_TIMEOUT || wait == WAIT_FAILED) {
+                    MessageBoxW(nullptr,
+                        L"程序已更新，但旧实例尚未退出。请稍候重新打开 DNFAutoFire；"
+                        L"如反复出现，请结束残留的 DNFAutoFire.exe 进程后重启。",
+                        L"DNF 连发工具", MB_OK | MB_ICONWARNING);
+                }
+            }
         }
         if (!updated) {
             int code = 0;

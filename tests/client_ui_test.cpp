@@ -85,6 +85,16 @@ int main() {
         expect(saved.downUs==7500&&saved.downMs==7,"0.1 ms fire timing kept in the fine field");
         expect(saved.down()==7500,"effective down timing reads back in microseconds");
         ui.setTiming(7*1000ULL,7*1000ULL); ui.flush();
+        // Stepper clicks on a whole-millisecond config must start from the
+        // effective value (7ms), not from the unset *Us field (0 = 1us).
+        expect(stepTimingUs(0,7,-1,100)==6900,"up/down stepper decrements whole-ms timing by 0.1ms");
+        expect(stepTimingUs(0,7,+1,100)==7100,"up/down stepper increments whole-ms timing by 0.1ms");
+        expect(stepTimingUs(1000,7,-1,100)==1000,"stepper never drops below 1ms");
+        expect(stepTimingUs(kMaxTimingUs,1,+1,100)==kMaxTimingUs,"stepper saturates at max timing");
+        expect(increaseTimingUs(msToUs(4000000000ULL),100)==msToUs(4000000000ULL),"legacy >1h timing never wraps");
+        ui.setTiming(1,1);
+        expect(ui.currentProfile().downUs==1000&&ui.currentProfile().upUs==1000,"setTiming cannot produce sub-millisecond firing");
+        ui.setTiming(7*1000ULL,7*1000ULL); ui.flush();
 
         ui.setRunScope(true);
         expect(ui.runKeys()[0]==L"W","preset run scope restores saved directions");

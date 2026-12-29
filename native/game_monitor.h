@@ -30,6 +30,9 @@ private:
         HANDLE handle = nullptr;        // SYNCHRONIZE (+ query/set information when granted)
         bool canSetPriority = false;
         std::wstring key;
+        // Kill/Limit are frozen at game start, as in the original service: editing
+        // config.json during the action delay must not add/remove targets mid-session.
+        ServiceOptions options;
         unsigned long long actionsDue = 0, nextPriority = 0, nextExitPoll = 0;
         bool actionsDone = false, priorityLogged = false, priorityFailureLogged = false;
     };

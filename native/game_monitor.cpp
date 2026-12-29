@@ -58,11 +58,11 @@ void GameMonitor::step(const ServiceOptions& options, Snapshot& snapshot, unsign
     if (gone) { snapshot.invalidate(); exited(options); nextPoll_ = 0; return; }
     if (!game_.actionsDone && now >= game_.actionsDue) {
         game_.actionsDone = true;
-        // Use the live options, not the detection-time snapshot: config.json may
-        // have changed during the action delay, and other settings take effect
-        // within a second — Kill/Limit should behave the same way.
-        killProcesses(options.kill);
-        limitProcesses(options.limit);
+        // Kill/Limit use the detection-time configuration snapshot, matching the
+        // original service: a config edit during the action delay must not
+        // change which processes this game launch kills or limits.
+        killProcesses(game_.options.kill);
+        limitProcesses(game_.options.limit);
         snapshot.invalidate();
     }
     if (now >= game_.nextPriority) {
@@ -74,6 +74,7 @@ void GameMonitor::step(const ServiceOptions& options, Snapshot& snapshot, unsign
 void GameMonitor::detected(const ProcessEntry& entry, const ServiceOptions& options, unsigned long long now) {
     game_ = Game{};
     game_.pid = entry.pid; game_.session = entry.session; game_.key = processKey(entry.name);
+    game_.options = options;
     game_.handle = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION, FALSE, entry.pid);
     game_.canSetPriority = game_.handle != nullptr;
     if (!game_.handle) game_.handle = OpenProcess(SYNCHRONIZE, FALSE, entry.pid);

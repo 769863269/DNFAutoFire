@@ -17,14 +17,26 @@ constexpr unsigned kDefaultGuardMs = 150;
 // *Us fields (0 = unset, fall back to *Ms * 1000). Us values are 64-bit.
 constexpr unsigned kMaxTimingMs = (std::numeric_limits<unsigned>::max)();
 constexpr std::uint64_t kMaxTimingUs = 3600000ULL * 1000 * 1000; // 1 hour in us.
+// Milliseconds to microseconds for config-held values; never narrows through 32 bits.
+inline std::uint64_t msToUs(std::uint64_t ms) { return ms * 1000; }
 inline unsigned increaseTiming(unsigned value, unsigned step = 1) {
     return value + (std::min)(step, kMaxTimingMs - value);
 }
 inline std::uint64_t increaseTimingUs(std::uint64_t value, std::uint64_t step) {
+    // Values loaded from legacy whole-ms fields may legitimately exceed kMaxTimingUs;
+    // do not underflow `kMaxTimingUs - value` and wrap past UINT64_MAX.
+    if (value >= kMaxTimingUs) return value;
     return value + (std::min)(step, kMaxTimingUs - value);
 }
-// Milliseconds to microseconds for config-held values; never narrows through 32 bits.
-inline std::uint64_t msToUs(std::uint64_t ms) { return ms * 1000; }
+// One UI stepper click on a timing field: start from the effective value (fine
+// field when set, else wholeMs * 1000) so a whole-millisecond config never
+// collapses to 1us on the first click. The floor stays at 1ms as in the
+// original millisecond-only UI; sub-millisecond steps work above it.
+inline std::uint64_t stepTimingUs(std::uint64_t fineUs, std::uint64_t wholeMs, int dir, std::uint64_t stepUs) {
+    const std::uint64_t base = fineUs ? fineUs : msToUs(wholeMs);
+    if (dir < 0) return base > stepUs + 1000 ? base - stepUs : 1000;
+    return increaseTimingUs(base, stepUs);
+}
 // Delay after each newly added one-key combo output step.
 constexpr unsigned kDefaultComboDelayMs = 30;
 struct Key {

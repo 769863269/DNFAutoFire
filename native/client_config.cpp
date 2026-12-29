@@ -340,9 +340,11 @@ void writeSettings(Value& root, const Settings& s) {
     run.set(L"pressMs", Value::fromUint64(std::max<std::uint64_t>(s.oneKeyRun.press() / 1000, 1)));
     run.set(L"gapMs", Value::fromUint64(std::max<std::uint64_t>(s.oneKeyRun.gap() / 1000, 1)));
     run.set(L"guardMs", Value::fromUint64(std::max<std::uint64_t>(s.oneKeyRun.guard() / 1000, 1)));
-    if (s.oneKeyRun.pressUs % 1000) run.set(L"pressUs", Value::fromUint64(s.oneKeyRun.pressUs));
-    if (s.oneKeyRun.gapUs % 1000) run.set(L"gapUs", Value::fromUint64(s.oneKeyRun.gapUs));
-    if (s.oneKeyRun.guardUs % 1000) run.set(L"guardUs", Value::fromUint64(s.oneKeyRun.guardUs));
+    // Stale fine fields from an earlier sub-millisecond value must not survive
+    // once the timing is whole milliseconds again (load* prefers *Us over *Ms).
+    if (s.oneKeyRun.pressUs % 1000) run.set(L"pressUs", Value::fromUint64(s.oneKeyRun.pressUs)); else run.erase(L"pressUs");
+    if (s.oneKeyRun.gapUs % 1000) run.set(L"gapUs", Value::fromUint64(s.oneKeyRun.gapUs)); else run.erase(L"gapUs");
+    if (s.oneKeyRun.guardUs % 1000) run.set(L"guardUs", Value::fromUint64(s.oneKeyRun.guardUs)); else run.erase(L"guardUs");
     checkLine(s.oneKeyRun.toggleHotkey); run.set(L"toggleHotkey", s.oneKeyRun.toggleHotkey);
 }
 Value comboArray(const std::vector<Combo>& combos) {
@@ -413,7 +415,7 @@ void writeProfile(Value& o, const Profile& p) {
     Value& jz = group(L"jianZong");
     jz.set(L"enabled", p.jianZong); jz.set(L"skillKey", p.jianZongSkillKey);
     jz.set(L"delayMs", Value::fromUint64(std::max<std::uint64_t>(p.jianZongDelay() / 1000, 1)));
-    if (p.jianZongDelayUs % 1000) jz.set(L"delayUs", Value::fromUint64(p.jianZongDelayUs));
+    if (p.jianZongDelayUs % 1000) jz.set(L"delayUs", Value::fromUint64(p.jianZongDelayUs)); else jz.erase(L"delayUs");
     Value& combo = group(L"combo");
     combo.set(L"enabled", p.combo); combo.set(L"items", comboArray(p.combos));
     Value& run = group(L"oneKeyRun");
@@ -676,6 +678,7 @@ void Store::deleteProfile(const std::wstring& name) const {
 void Store::exportConfig(const std::wstring& file) const {
     if (trim(file).empty()) throw std::runtime_error("Export path is empty.");
     fs::ConfigLock lock; // Read the same document a concurrent writer would see.
+    if (!lock.owned()) throw std::runtime_error("config.json lock is unavailable; not exporting to avoid an inconsistent snapshot.");
     fs::writeAtomic(file, json::serialize(cache_->current(path_)));
 }
 void Store::importConfig(const std::wstring& file) {
