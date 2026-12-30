@@ -1118,7 +1118,7 @@ struct ClientUi::Impl : UiHost {
     void paintMenu() {
         const auto& t = theme();
         const float w = 168, h = 6 + 34 + 34 + 9 + 34 + 6;
-        const auto r = box(activeTabRight - w, 102, w, h);
+        const auto r = box(clampPopupLeft(activeTabRight - w, w), 102, w, h);
         canvas.shadow(r, 10, t.shadow, 24, 64); canvas.fillRound(r, 10, t.surface); canvas.insetRing(r, 10, t.line2, 1);
         hit(r, IdMenuPanel, [] {});
         const auto item = [&](int id, float y, Icon icon, const std::wstring& label, Color color, bool enabled, std::function<void()> click) {
@@ -1140,7 +1140,7 @@ struct ClientUi::Impl : UiHost {
         const auto& t = theme();
         overflowScroll = std::clamp(overflowScroll, 0.f, maxOverflowScroll());
         const float w = 200, listH = std::min<size_t>(hiddenTabs.size(), 12) * 34.f, h = 12 + std::max(34.f, listH);
-        const auto r = box(overflowAnchor.left, 102, w, h);
+        const auto r = box(clampPopupLeft(overflowAnchor.left, w), 102, w, h);
         canvas.shadow(r, 10, t.shadow, 24, 64); canvas.fillRound(r, 10, t.surface); canvas.insetRing(r, 10, t.line2, 1);
         hit(r, IdMenuPanel, [] {});
         const auto listArea = box(r.left + 2, r.top + 6, w - 4, h - 12);

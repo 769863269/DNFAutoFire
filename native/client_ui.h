@@ -13,6 +13,13 @@ namespace dafclient {
 constexpr wchar_t kMainWindowClass[] = L"DAF.Native.Client";
 constexpr wchar_t kShowRunningMessage[] = L"DNFAutoFire.Client.ShowRunning.{B797BFB2-305A-44DC-9E06-76D6CC424419}";
 
+// Keep in-window popovers (profile "more" menu, "+N" overflow list) inside the
+// content area so a menu on the leftmost or rightmost tab never leaves the window.
+constexpr float clampPopupLeft(float preferredLeft, float width, float margin = 40.f, float windowWidth = 1280.f) {
+    const float hi = windowWidth - margin - width;
+    return preferredLeft < margin ? margin : (preferredLeft > hi ? hi : preferredLeft);
+}
+
 struct UiCallbacks {
     std::function<bool(const Profile&, const Settings&)> start;
     std::function<bool()> stop;

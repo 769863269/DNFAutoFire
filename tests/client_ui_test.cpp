@@ -214,6 +214,11 @@ int main() {
         expect(relativeToDirectory(L"c:\\daf\\y.exe",L"C:\\DAF\\")==L"y.exe","relative conversion ignores case and trailing slash");
         expect(relativeToDirectory(L"D:\\Other\\z.exe",L"C:\\DAF")==L"D:\\Other\\z.exe","program elsewhere keeps its full path");
         expect(relativeToDirectory(L"C:\\DAFX\\z.exe",L"C:\\DAF")==L"C:\\DAFX\\z.exe","sibling folder with the same prefix stays absolute");
+        // Profile action popover on the leftmost tab: preferredLeft goes negative and must clamp to content left.
+        expect(clampPopupLeft(40.f+90.f-168.f,168.f)==40.f,"profile menu on leftmost tab stays inside UI left edge");
+        expect(clampPopupLeft(-120.f,168.f)==40.f,"profile menu with negative preferred position clamps to content margin");
+        expect(clampPopupLeft(300.f,168.f)==300.f,"profile menu with room keeps its preferred position");
+        expect(clampPopupLeft(1240.f,200.f)==1040.f,"overflow popover near right edge clamps inside UI right edge");
         expect(starts==5,"start callbacks match requests (including the two power-hotkey starts)");
 
         // Program update from a picked file (this test EXE carries the client's version resource).
